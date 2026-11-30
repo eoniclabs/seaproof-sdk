@@ -155,6 +155,36 @@ export const UndoIcon = ({ size = 18 }: { size?: number }) => (
   </Icon>
 );
 
+export const PlusIcon = ({ size = 20 }: { size?: number }) => (
+  <Icon size={size} strokeWidth={2}>
+    <path d="M12 5v14" />
+    <path d="M5 12h14" />
+  </Icon>
+);
+
+/** Six dots: something that can be dragged. */
+export const GripIcon = ({ size = 16 }: { size?: number }) => (
+  <Icon size={size} strokeWidth={2.5}>
+    <path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" />
+  </Icon>
+);
+
+/** A map pin: "show where". */
+export const PinIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M20 10c0 4.99-5.54 10.19-7.4 11.8a1 1 0 0 1-1.2 0C9.54 20.19 4 14.99 4 10a8 8 0 0 1 16 0" />
+    <circle cx="12" cy="10" r="3" />
+  </Icon>
+);
+
+/** Two screens, one behind the other: going to another screen of the app. */
+export const ScreensIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <rect x="8" y="3" width="13" height="13" rx="2" />
+    <path d="M16 20a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V9a1 1 0 0 1 1-1" />
+  </Icon>
+);
+
 export const StopIcon = () => (
   <svg className="seaproof-icon" viewBox="0 0 24 24" width={12} height={12} fill="currentColor" aria-hidden="true" focusable="false">
     <rect x="5" y="5" width="14" height="14" rx="2" />

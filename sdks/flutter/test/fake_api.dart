@@ -30,6 +30,9 @@ final class FakeApi {
   /// Returned by GET /branding/logo.
   List<int>? logo;
 
+  /// Returned as whoami's showPoweredBy: whether the plan keeps "Powered by Seaproof".
+  bool showPoweredBy = false;
+
   /// Returned by GET /assist.
   Map<String, Object?> assist = {'suggestions': false, 'followUpQuestions': false};
 
@@ -39,6 +42,21 @@ final class FakeApi {
   /// Returned by POST /assist/review.
   List<String> questions = [];
   List<String>? questionReceipts;
+
+  /// The tester behind [testerToken], in the shape GET /testers/me returns.
+  Map<String, Object?> tester = {
+    'email': 'po@shop.test',
+    'name': 'Pia',
+    'group': 'Decision makers',
+    'canFastTrack': true,
+    'fastTrackTypes': ['bug', 'idea', 'feedback'],
+  };
+
+  /// The session the fake hands out for the code `123456`.
+  String? testerToken;
+
+  /// The e-mail addresses codes were requested for.
+  final List<String> testerCodes = [];
 
   /// Make vote calls fail.
   bool failVotes = false;
@@ -62,6 +80,13 @@ final class FakeApi {
         jsonDecode(r.body) as Map<String, Object?>,
   ];
 
+  /// Events of POST /errors, in order.
+  List<Map<String, Object?>> get errorEvents => [
+    for (final r in requests)
+      if (r.method == 'POST' && r.url.path == '/api/v1/sdk/errors')
+        for (final e in (jsonDecode(r.body) as Map<String, Object?>)['events']! as List<Object?>) e! as Map<String, Object?>,
+  ];
+
   List<Map<String, Object?>> get submissions => [
     for (final r in requests)
       if (r.method == 'POST' && r.url.path == '/api/v1/sdk/feedback') jsonDecode(r.body) as Map<String, Object?>,
@@ -81,7 +106,24 @@ final class FakeApi {
       }
     }
 
+    final testerHeader = request.headers['X-Seaproof-Tester'];
     return switch ((request.method, path)) {
+      ('POST', '/api/v1/sdk/testers/code') => () {
+        testerCodes.add((jsonDecode(request.body) as Map<String, Object?>)['email']! as String);
+        return http.Response('', 202);
+      }(),
+      ('POST', '/api/v1/sdk/testers/session') =>
+        (jsonDecode(request.body) as Map<String, Object?>)['code'] == '123456'
+            ? _json(200, {'token': testerToken = 'session-1', 'expiresAt': '2030-01-01T00:00:00Z', 'tester': tester})
+            : _json(400, {'code': 'tester.code_invalid', 'title': 'The code is not valid.'}),
+      ('GET', '/api/v1/sdk/testers/me') =>
+        testerHeader != null && testerHeader == testerToken
+            ? _json(200, tester)
+            : _json(401, {'code': 'tester.signed_out', 'title': 'Signed out.'}),
+      ('DELETE', '/api/v1/sdk/testers/session') => () {
+        testerToken = null;
+        return http.Response('', 204);
+      }(),
       ('GET', '/api/v1/sdk/me/feedback') => _json(200, ownFeedback),
       ('GET', final p) when p.startsWith('/api/v1/sdk/me/feedback/') => switch (ownFeedbackDetails[p.split('/').last]) {
         final detail? => _json(200, detail),
@@ -115,6 +157,10 @@ final class FakeApi {
         'limited': false,
       }),
       ('POST', '/api/v1/sdk/assist/questions/shown') => http.Response('', 204),
+      ('POST', '/api/v1/sdk/errors') => _json(202, {
+        'accepted': ((jsonDecode(request.body) as Map<String, Object?>)['events']! as List<Object?>).length,
+        'stored': 0,
+      }),
       ('PUT' || 'DELETE', final p) when p.endsWith('/vote') =>
         failVotes ? _json(503, {'code': 'http.503', 'title': 'Unavailable.'}) : http.Response('', 204),
       ('GET', '/api/v1/sdk/whoami') => _json(200, {
@@ -130,6 +176,7 @@ final class FakeApi {
         },
         'branding': branding ?? {'primaryColor': null, 'logo': null},
         'launcher': ?launcher,
+        'showPoweredBy': showPoweredBy,
       }),
       ('GET', '/api/v1/sdk/branding/logo') => switch (logo) {
         final bytes? => http.Response.bytes(bytes, 200, headers: {'content-type': 'image/png'}),

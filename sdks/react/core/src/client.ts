@@ -1,10 +1,13 @@
 import { browserContext, mergeContext } from "./context";
 import { Diagnostics, installCapture } from "./diagnostics";
+import { breadcrumbsFrom, describeThrown, ErrorReporter, type ErrorEventPayload } from "./errorReporter";
 import { describeError, SeaproofError } from "./errors";
+import { canFastTrackType } from "./fastTrack";
 import { defaultStorage, ReporterIdentity } from "./reporter";
 import type {
   AssistSettings,
   AttachmentInput,
+  CaptureExceptionOptions,
   ConversationMessage,
   EnvironmentMode,
   FeedbackInput,
@@ -19,10 +22,11 @@ import type {
   SeaproofProject,
   SubmittedFeedback,
   Suggestion,
+  Tester,
 } from "./types";
 
 const DEFAULT_ENDPOINT = "https://api.seaproof.io";
-const MAX_CRASH_REPORTS = 3;
+const TESTER_SESSION = "seaproof.tester-session";
 
 interface UploadInstruction {
   attachmentId: string;
@@ -58,6 +62,11 @@ export interface SeaproofClient {
   /** The project's built-in button settings, once known. */
   readonly launcher?: SeaproofLauncherSettings | null | undefined;
   /**
+   * Whether the widget shows "Powered by Seaproof". The organization's plan decides it on the
+   * server; false until the project is known, so a plan without it never sees it flash.
+   */
+  readonly showPoweredBy?: boolean;
+  /**
    * Sets the signed-in user, or null on sign-out. Used for submissions without their own
    * reporter, and, with a `userHash`, to share conversations and votes across devices.
    */
@@ -68,6 +77,16 @@ export interface SeaproofClient {
   readonly diagnostics: Diagnostics;
   /** Adds a line to the diagnostics. */
   log(message: string): void;
+  /**
+   * Made when the page loads and sent with every report and error, so the Errors page links a
+   * report to the errors that happened around it.
+   */
+  readonly sessionId: string;
+  /**
+   * Sends an error the app caught to the Errors page. Follows `reportErrors`: by default only from
+   * keys in a test-mode environment.
+   */
+  captureException(error: unknown, options?: CaptureExceptionOptions): void;
   /** Called when the environment becomes known. Returns an unsubscribe function. */
   subscribe(listener: () => void): () => void;
   /** Feedback sent from this browser, with the team's replies counted. */
@@ -99,6 +118,17 @@ export interface SeaproofClient {
   review(type: NonNullable<FeedbackInput["type"]>, description: string, conversationId?: string, feedbackId?: string): Promise<ReviewResult>;
   /** Records the question before showing it in the widget. */
   recordAssistQuestion?(feedbackId: string, receipt: string): Promise<boolean>;
+  /** The signed-in tester, in test environments only; undefined when nobody is signed in. */
+  readonly tester?: Tester | undefined;
+  /**
+   * Sends a six-digit sign-in code to a tester's e-mail address. Resolves the same whether or not
+   * the address may sign in, so it never tells who is known. Test environments only.
+   */
+  requestTesterCode?(email: string): Promise<void>;
+  /** Signs the tester in with the code; the session lasts 30 days in this browser. */
+  signInTester?(email: string, code: string): Promise<Tester>;
+  /** Ends the tester session in this browser. */
+  signOutTester?(): Promise<void>;
   /** Stops capturing and restores console, fetch and XMLHttpRequest. */
   dispose(): void;
 }
@@ -124,13 +154,17 @@ export function createSeaproof(options: SeaproofOptions): SeaproofClient {
   const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   const diagnostics = new Diagnostics();
   const listeners = new Set<() => void>();
-  const reportedCrashes = new Set<string>();
-  const identity = new ReporterIdentity(options.storage ?? defaultStorage());
+  const sessionId = newConversationId();
+  const storage = options.storage ?? defaultStorage();
+  const identity = new ReporterIdentity(storage);
   let environment: EnvironmentMode | undefined;
   let environmentName: string | undefined;
   let branding: SeaproofBranding | undefined;
   let launcher: SeaproofLauncherSettings | null | undefined;
+  let showPoweredBy = false;
   let reporter: Reporter | undefined = options.reporter;
+  let tester: Tester | undefined;
+  const testerToken = () => storage.getItem(TESTER_SESSION) || undefined;
 
   /** The verified user's headers; an id without a hash proves nothing, so it is not sent. */
   const userHeaders = (user: Reporter | undefined): Record<string, string> =>
@@ -138,14 +172,17 @@ export function createSeaproof(options: SeaproofOptions): SeaproofClient {
       ? { "X-Seaproof-User": encodeURIComponent(user.externalId), "X-Seaproof-User-Hash": user.userHash }
       : {};
 
-  async function api(path: string, body?: unknown, method = "POST", user = reporter): Promise<Response> {
+  async function api(path: string, body?: unknown, method = "POST", user = reporter, keepalive = false): Promise<Response> {
     const response = await doFetch(`${endpoint}${path}`, {
       method,
+      ...(keepalive ? { keepalive } : {}),
       headers: {
         "Content-Type": "application/json",
         "X-Seaproof-Key": options.apiKey,
         "X-Seaproof-Reporter": identity.key,
         ...userHeaders(user),
+        // The tester session means nothing to a production key; it is never sent there.
+        ...(isTesterMode() && testerToken() ? { "X-Seaproof-Tester": testerToken()! } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -172,6 +209,47 @@ export function createSeaproof(options: SeaproofOptions): SeaproofClient {
   const isTesterMode = () =>
     options.mode === "tester" || ((options.mode ?? "auto") === "auto" && environment === "test");
 
+  /** Whether errors go to the Errors page: as set, else in tester mode; undefined until the environment is known. */
+  const errorsEnabled = (): boolean | undefined => {
+    const chosen = options.reportErrors ?? options.reportCrashes;
+    if (chosen !== undefined) return chosen;
+    if (options.mode === "tester") return true;
+    if (options.mode === "production") return false;
+    return environment === undefined ? undefined : environment === "test";
+  };
+
+  const errors = new ErrorReporter({
+    enabled: errorsEnabled,
+    send: async (events, keepalive) => {
+      await api("/api/v1/sdk/errors", { events }, "POST", reporter, keepalive);
+    },
+  });
+
+  function captureError(error: unknown, handled: boolean, capture: CaptureExceptionOptions = {}, fallbackMessage?: string) {
+    if (errorsEnabled() === false) return;
+    const thrown = describeThrown(error, fallbackMessage);
+    const event: ErrorEventPayload = {
+      id: newConversationId(),
+      occurredAt: new Date().toISOString(),
+      type: thrown.type,
+      message: thrown.message,
+      stack: thrown.stack,
+      handled,
+      sessionId,
+      fingerprint: capture.fingerprint,
+      context: mergeContext(
+        browserContext(),
+        options.appVersion ? { appVersion: options.appVersion } : undefined,
+        options.commit ? { commit: options.commit } : undefined,
+        options.context?.(),
+        capture.context,
+      ),
+      // An uncaught error was just added to the diagnostics under the browser's message.
+      breadcrumbs: breadcrumbsFrom(diagnostics.list(), fallbackMessage ?? thrown.message),
+    };
+    errors.add(event);
+  }
+
   const client: SeaproofClient = {
     get environment() {
       return environment;
@@ -188,10 +266,21 @@ export function createSeaproof(options: SeaproofOptions): SeaproofClient {
     get launcher() {
       return launcher;
     },
+    get tester() {
+      return tester;
+    },
+    get showPoweredBy() {
+      return showPoweredBy;
+    },
     identify(next) {
       reporter = next ?? undefined;
     },
     diagnostics,
+    sessionId,
+
+    captureException(error, capture) {
+      captureError(error, capture?.handled ?? true, capture);
+    },
 
     async whoAmI() {
       return (await (await api("/api/v1/sdk/whoami", undefined, "GET")).json()) as SeaproofProject;
@@ -204,7 +293,10 @@ export function createSeaproof(options: SeaproofOptions): SeaproofClient {
         environmentName = project.environmentName;
         if (options.branding !== false) branding = project.branding;
         launcher = project.launcher;
+        showPoweredBy = project.showPoweredBy === true;
+        errors.decided();
         listeners.forEach((l) => l());
+        if (isTesterMode() && testerToken()) await refreshTester();
       } catch (error) {
         console.warn(`Seaproof: could not fetch the project for the API key. ${describeError(error)}`);
       }
@@ -237,6 +329,7 @@ export function createSeaproof(options: SeaproofOptions): SeaproofClient {
         options.context?.(),
         feedback.context,
         automatic ? { custom: { "seaproof.source": "crash" } } : undefined,
+        { sessionId },
       );
 
       const sender = feedback.reporter ?? reporter;
@@ -248,6 +341,7 @@ export function createSeaproof(options: SeaproofOptions): SeaproofClient {
           description: feedback.description,
           severity: feedback.severity,
           linkedTo: feedback.linkedTo,
+          doItNow: feedback.doItNow && canFastTrackType(tester, feedback.type ?? "bug") ? true : undefined,
           reporter: withoutHash(sender),
           context,
           attachments: attachments.map(describeAttachment),
@@ -330,28 +424,54 @@ export function createSeaproof(options: SeaproofOptions): SeaproofClient {
       }
     },
 
+    async requestTesterCode(email) {
+      await api("/api/v1/sdk/testers/code", { email });
+    },
+
+    async signInTester(email, code) {
+      const session = (await (await api("/api/v1/sdk/testers/session", { email, code })).json()) as { token: string; tester: Tester };
+      storage.setItem(TESTER_SESSION, session.token);
+      tester = session.tester;
+      listeners.forEach((l) => l());
+      return session.tester;
+    },
+
+    async signOutTester() {
+      try {
+        if (testerToken()) await api("/api/v1/sdk/testers/session", undefined, "DELETE");
+      } finally {
+        storage.setItem(TESTER_SESSION, "");
+        tester = undefined;
+        listeners.forEach((l) => l());
+      }
+    },
+
     dispose() {
+      void errors.flush(true);
+      errors.dispose();
       uninstall();
+      removePageHide();
       listeners.clear();
     },
   };
 
-  function reportCrash(error: unknown, message: string) {
-    if (!options.reportCrashes || reportedCrashes.size >= MAX_CRASH_REPORTS || reportedCrashes.has(message)) return;
-    reportedCrashes.add(message);
-    const firstLine = message.split("\n")[0]!;
-    const stack = error instanceof Error && error.stack ? `\n\n${error.stack}` : "";
-    client
-      .submit(
-        {
-          type: "bug",
-          title: `Crash: ${firstLine.length <= 180 ? firstLine : `${firstLine.slice(0, 177)}...`}`,
-          description: `${message}${stack}`,
-        },
-        { automatic: true },
-      )
-      .catch((e: unknown) => console.warn(`Seaproof: could not report the crash. ${describeError(e)}`));
+  /** Who the stored session belongs to; a session the API no longer knows is forgotten. */
+  async function refreshTester() {
+    try {
+      tester = (await (await api("/api/v1/sdk/testers/me", undefined, "GET")).json()) as Tester;
+    } catch (error) {
+      if (error instanceof SeaproofError && error.status === 401) storage.setItem(TESTER_SESSION, "");
+      tester = undefined;
+    }
+    listeners.forEach((l) => l());
   }
+
+  // Errors still waiting when the page goes away are sent with a request that outlives it.
+  const onPageHide = () => void errors.flush(true);
+  if (typeof window !== "undefined") window.addEventListener("pagehide", onPageHide);
+  const removePageHide = () => {
+    if (typeof window !== "undefined") window.removeEventListener("pagehide", onPageHide);
+  };
 
   const uninstall =
     options.diagnostics === false
@@ -359,7 +479,7 @@ export function createSeaproof(options: SeaproofOptions): SeaproofClient {
       : installCapture(diagnostics, {
           ...options.diagnostics,
           ignoreUrl: (url) => url.startsWith(endpoint),
-          onError: reportCrash,
+          onError: (error, message) => captureError(error, false, {}, message),
         });
 
   return client;

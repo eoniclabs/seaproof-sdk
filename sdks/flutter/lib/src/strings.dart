@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import 'models.dart';
+import 'pointing.dart';
 
 /// The SDK's own texts. English and Swedish are built in; pick another language by
 /// passing your own instance to [SeaproofHost.strings].
@@ -92,6 +93,60 @@ class SeaproofStrings {
     this.pastedScreenshot = 'Pasted screenshot',
     this.noClipboardScreenshot = 'There is no screenshot to paste. Copy an image first.',
     this.pasteScreenshotFailed = 'The image could not be pasted. Try a smaller screenshot.',
+    this.testerSignIn = 'Sign in as tester',
+    this.testerSignOut = 'Sign out',
+    this.testerNote =
+        'Sign in with your own e-mail address, so the team knows who reported, even on a shared test account.',
+    this.testerEmail = 'E-mail',
+    this.testerCode = 'Code',
+    this.testerSendCode = 'Send code',
+    this.testerCodeSent = 'If {email} may test this app, a six-digit code is on its way.',
+    this.testerSignInButton = 'Sign in',
+    this.testerCodeFailed = 'That code did not work. Check it, or ask for a new one.',
+    this.testerOtherAddress = 'Use another address',
+    this.doItNow = 'Do it now',
+    this.doItNowHint = "Small, clear changes go straight to the team's fast track.",
+    this.savedPoint = 'Thanks, it is saved as #{number}. Can you show us where it happens?',
+    this.showWhere = 'Show where',
+    this.pointAgain = 'Point at more',
+    this.addToReport = 'Add to the report',
+    this.pointAtIt = 'Point at it',
+    this.drawOnScreenshot = 'Draw on the screenshot',
+    this.pointingNow = 'Pointing at the app',
+    this.pointingHint = 'Tap where it happens. You can scroll.',
+    this.pointingGuide =
+        'Tap the app where it happens: I outline what is there and place a pin, and you can write what is wrong. You can scroll, drag a note aside if it covers something, and reach other screens from the + menu.',
+    this.skip = 'Skip',
+    this.noteHint = 'What is wrong here? (optional)',
+    this.saveNote = 'Save the note',
+    this.moveNote = 'Move the note',
+    this.moveChat = 'Move the conversation',
+    this.pinnedAsk = 'Got it: {label}. Now tell us what is wrong there.',
+    this.pinnedWithNote = 'Got it: {label}. Send it as it is, or tell us more first.',
+    this.pinnedSaved = 'Pinned to #{number}: {label}. Anything to add about it?',
+    this.pin = 'Pin',
+    this.spotOnScreen = 'a spot on the screen',
+    this.onePin = '1 pin',
+    this.manyPins = '{count} pins',
+    this.sentWithMessage = 'Sent with your message',
+    this.removePins = 'Remove the pins',
+    this.anotherScreen = 'Go to another screen',
+    this.awayWaiting = 'Your report is waiting',
+    this.awayHint = 'Go to the screen, then point at it',
+    this.pointHere = 'Point here',
+    this.pinRoles = const {
+      PinRole.button: 'Button',
+      PinRole.link: 'Link',
+      PinRole.field: 'Field',
+      PinRole.heading: 'Heading',
+      PinRole.image: 'Image',
+      PinRole.checkbox: 'Checkbox',
+      PinRole.option: 'Option',
+      PinRole.toggle: 'Switch',
+      PinRole.slider: 'Slider',
+    },
+    this.poweredBy = 'Powered by',
+    this.opensInBrowser = 'Opens in the browser',
   });
 
   /// English.
@@ -294,6 +349,59 @@ class SeaproofStrings {
     pastedScreenshot: 'Inklistrad skärmbild',
     noClipboardScreenshot: 'Det finns ingen skärmbild att klistra in. Kopiera en bild först.',
     pasteScreenshotFailed: 'Bilden gick inte att klistra in. Prova med en mindre skärmbild.',
+    testerSignIn: 'Logga in som testare',
+    testerSignOut: 'Logga ut',
+    testerNote: 'Logga in med din egen e-postadress, så vet teamet vem som rapporterade, även på ett delat testkonto.',
+    testerEmail: 'E-post',
+    testerCode: 'Kod',
+    testerSendCode: 'Skicka kod',
+    testerCodeSent: 'Om {email} får testa appen är en sexsiffrig kod på väg.',
+    testerSignInButton: 'Logga in',
+    testerCodeFailed: 'Koden fungerade inte. Kontrollera den, eller be om en ny.',
+    testerOtherAddress: 'Använd en annan adress',
+    doItNow: 'Gör direkt',
+    doItNowHint: 'Små, tydliga ändringar går direkt till teamets snabbspår.',
+    savedPoint: 'Tack, det är sparat som #{number}. Kan du visa var det händer?',
+    showWhere: 'Visa var',
+    pointAgain: 'Peka på mer',
+    addToReport: 'Lägg till i rapporten',
+    pointAtIt: 'Peka på det',
+    drawOnScreenshot: 'Rita på skärmbilden',
+    pointingNow: 'Pekar i appen',
+    pointingHint: 'Tryck där det händer. Du kan scrolla.',
+    pointingGuide:
+        'Tryck i appen där det händer: jag ringar in det som finns där och sätter en nål, och du kan skriva vad som är fel. Du kan scrolla, dra undan kommentaren om den skymmer något och nå andra vyer från plusmenyn.',
+    skip: 'Hoppa över',
+    noteHint: 'Vad är fel här? (valfritt)',
+    saveNote: 'Spara kommentaren',
+    moveNote: 'Flytta kommentaren',
+    moveChat: 'Flytta chatten',
+    pinnedAsk: 'Uppfattat: {label}. Berätta nu vad som är fel där.',
+    pinnedWithNote: 'Uppfattat: {label}. Skicka som det är, eller berätta mer först.',
+    pinnedSaved: 'Nålen är tillagd i #{number}: {label}. Något mer om det?',
+    pin: 'Nål',
+    spotOnScreen: 'en plats på skärmen',
+    onePin: '1 nål',
+    manyPins: '{count} nålar',
+    sentWithMessage: 'Skickas med ditt meddelande',
+    removePins: 'Ta bort nålarna',
+    anotherScreen: 'Gå till en annan vy',
+    awayWaiting: 'Din rapport väntar',
+    awayHint: 'Gå till vyn och peka sedan ut det',
+    pointHere: 'Peka här',
+    pinRoles: {
+      PinRole.button: 'Knapp',
+      PinRole.link: 'Länk',
+      PinRole.field: 'Fält',
+      PinRole.heading: 'Rubrik',
+      PinRole.image: 'Bild',
+      PinRole.checkbox: 'Kryssruta',
+      PinRole.option: 'Alternativ',
+      PinRole.toggle: 'Reglage',
+      PinRole.slider: 'Skjutreglage',
+    },
+    poweredBy: 'Drivs av',
+    opensInBrowser: 'Öppnas i webbläsaren',
   );
 
   /// The built-in texts for [locale]: Swedish for `sv`, English otherwise.
@@ -554,6 +662,48 @@ class SeaproofStrings {
   /// Shown when the image could not be read or is too large to attach.
   final String pasteScreenshotFailed;
 
+  /// Test strip action that opens the tester sign-in (test and staging keys only).
+  final String testerSignIn;
+
+  /// Test strip action that ends the tester session.
+  final String testerSignOut;
+
+  /// Explains why a tester signs in with their own address.
+  final String testerNote;
+
+  /// Label of the tester's e-mail field.
+  final String testerEmail;
+
+  /// Label of the six-digit code field.
+  final String testerCode;
+
+  /// Button that e-mails a sign-in code.
+  final String testerSendCode;
+
+  /// Shown after a code was requested; `{email}` is the address.
+  final String testerCodeSent;
+
+  /// Button that signs in with the code.
+  final String testerSignInButton;
+
+  /// Shown when the code was wrong or expired.
+  final String testerCodeFailed;
+
+  /// Goes back to the e-mail step.
+  final String testerOtherAddress;
+
+  /// Switch that asks for the fast track (signed-in testers whose group may use it).
+  final String doItNow;
+
+  /// Explains [doItNow].
+  final String doItNowHint;
+
+  /// Before the Seaproof wordmark at the bottom of the panel, on plans that show it.
+  final String poweredBy;
+
+  /// Read by screen readers for links that leave the app.
+  final String opensInBrowser;
+
   /// [recordingAttached] for [duration].
   String recordingLabel(Duration duration) => recordingAttached.replaceAll('{duration}', formatDuration(duration));
 
@@ -567,6 +717,93 @@ class SeaproofStrings {
   /// [voteFor] or [removeVote] for [idea].
   String voteLabel(PublicIdea idea) =>
       (idea.voted ? removeVote : voteFor).replaceAll('{title}', idea.title).replaceAll('{count}', '${idea.votes}');
+
+  /// After the first message about a problem: an offer to point at it (ADR 0039).
+  final String savedPoint;
+
+  /// Quick reply that starts pointing at the app.
+  final String showWhere;
+
+  /// Quick reply that places another pin.
+  final String pointAgain;
+
+  /// The plus button in the input row.
+  final String addToReport;
+
+  /// Plus menu: point at the app.
+  final String pointAtIt;
+
+  /// Plus menu: draw on the screenshot.
+  final String drawOnScreenshot;
+
+  /// The input row while pointing.
+  final String pointingNow;
+
+  /// What to do while pointing.
+  final String pointingHint;
+
+  /// What to do while pointing, the first time a tester points.
+  final String pointingGuide;
+
+  /// Leaves pointing, or a pin without a note.
+  final String skip;
+
+  /// The note field at a new pin.
+  final String noteHint;
+
+  /// Keeps the note at a pin.
+  final String saveNote;
+
+  /// Drags a note aside.
+  final String moveNote;
+
+  /// Drags the conversation aside.
+  final String moveChat;
+
+  /// After a pin, before the report is saved. `{label}` is what it points at.
+  final String pinnedAsk;
+
+  /// After a pin with a note, before the report is saved.
+  final String pinnedWithNote;
+
+  /// After a pin is added to the saved report.
+  final String pinnedSaved;
+
+  /// The word for a pin, as in "Pin 1".
+  final String pin;
+
+  /// What a pin points at when there is no element there.
+  final String spotOnScreen;
+
+  /// The count of pins waiting to be sent: one.
+  final String onePin;
+
+  /// The count of pins waiting to be sent: `{count}`.
+  final String manyPins;
+
+  /// Pins go out with the first message.
+  final String sentWithMessage;
+
+  /// Takes back the pins before the report is sent.
+  final String removePins;
+
+  /// Plus menu: sets the conversation aside to use the app and reach another screen.
+  final String anotherScreen;
+
+  /// The bar while the user goes to another screen.
+  final String awayWaiting;
+
+  /// What to do while away, beside [awayWaiting].
+  final String awayHint;
+
+  /// Back from another screen, straight to pointing.
+  final String pointHere;
+
+  /// Element roles, as in `Button "Pay"`.
+  final Map<PinRole, String> pinRoles;
+
+  /// [onePin] or [manyPins] for [count].
+  String pins(int count) => count == 1 ? onePin : manyPins.replaceAll('{count}', '$count');
 
   /// [template] with `{number}` and `{question}` filled in.
   static String fill(String template, {int? number, String? question}) =>

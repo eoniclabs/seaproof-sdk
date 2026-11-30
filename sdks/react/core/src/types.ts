@@ -42,6 +42,17 @@ export interface FeedbackContext {
   commit?: string;
   /** Free-form metadata, for example a build number or feature flags. Strings only. */
   custom?: Record<string, string>;
+  /** Set by the SDK: the page load the report or error comes from, which links the two. */
+  sessionId?: string;
+}
+
+export interface CaptureExceptionOptions {
+  /** False for an error the app did not catch itself. Default true. */
+  handled?: boolean;
+  /** Your own key for which errors are the same problem, instead of grouping by the stack. */
+  fingerprint?: string;
+  /** Extra context for this error, merged over the client's. */
+  context?: FeedbackContext;
 }
 
 export interface AttachmentInput {
@@ -60,7 +71,31 @@ export interface FeedbackInput {
   attachments?: AttachmentInput[];
   /** The known problem or public idea this is about, from `suggest()`: the team sees the link. */
   linkedTo?: string;
+  /**
+   * The signed-in tester chose Do it now: a small, clear change may skip triage (fast track). Only
+   * sent when {@link canFastTrackType} allows the report's type; the project's rules decide what happens.
+   */
+  doItNow?: boolean;
 }
+
+/**
+ * The person signed in as a tester in a test environment, whatever account the app itself uses.
+ * Their group decides what the team's AI agents may do with their reports.
+ */
+export interface Tester {
+  email: string;
+  name: string | null;
+  /** The team's name for their group, such as `Testers` or `Decision makers`. */
+  group: string;
+  /** The widget offers Do it now for some type: their group may skip triage and the project has fast track on. */
+  canFastTrack: boolean;
+  /**
+   * The types the widget offers Do it now for, such as `bug`. Missing from older Seaproof servers,
+   * where {@link Tester.canFastTrack} covers every type but questions.
+   */
+  fastTrackTypes?: FeedbackType[];
+}
+
 
 export interface SubmittedFeedback {
   id: string;
@@ -83,6 +118,8 @@ export interface SeaproofProject {
   branding?: SeaproofBranding;
   /** The built-in feedback button's project settings. Null or absent uses SDK defaults. */
   launcher?: SeaproofLauncherSettings | null;
+  /** Whether the widget shows "Powered by Seaproof"; the plan decides. Absent from older APIs: not shown. */
+  showPoweredBy?: boolean;
 }
 
 export type LauncherPosition = "top-left" | "middle-left" | "bottom-left" | "top-right" | "middle-right" | "bottom-right";
@@ -131,7 +168,13 @@ export interface SeaproofOptions {
   diagnostics?: CaptureOptions | false;
   /** Attach the diagnostics to reports. Default: only in tester mode. */
   includeDiagnostics?: boolean;
-  /** Send a bug report on its own for uncaught errors. At most three per page load, each error once. */
+  /**
+   * Send uncaught errors and `captureException` calls to the Errors page, grouped by problem and
+   * linked to reports from the same page load. Default: on for keys in a test-mode environment,
+   * off in production unless you set it. Until the environment is known, errors wait.
+   */
+  reportErrors?: boolean;
+  /** @deprecated Use `reportErrors`. Errors now go to the Errors page instead of the inbox. */
   reportCrashes?: boolean;
   /** Where the reporter key and read markers are kept. Default: `localStorage`, or memory when it is unavailable. */
   storage?: KeyValueStorage;

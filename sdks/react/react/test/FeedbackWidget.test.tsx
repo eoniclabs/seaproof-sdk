@@ -1,43 +1,10 @@
-import { Diagnostics, type OwnFeedback, type PublicIdea, type SeaproofClient } from "@seaproof/core";
+import type { OwnFeedback, PublicIdea, SeaproofClient } from "@seaproof/core";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FeedbackWidget, SeaproofProvider, useSeaproof } from "../src";
+import { fakeClient } from "./fakeClient";
 
 afterEach(cleanup);
-
-function fakeClient(submit: SeaproofClient["submit"], isTesterMode = true, extras: Partial<SeaproofClient> = {}): SeaproofClient {
-  return {
-    submit,
-    isTesterMode,
-    environment: isTesterMode ? "test" : "production",
-    environmentName: isTesterMode ? "QA" : "Prod",
-    diagnostics: new Diagnostics(),
-    whoAmI: async () => ({ projectId: "p1", projectName: "Shop", environment: isTesterMode ? "test" : "production" }),
-    start: async () => {},
-    log: () => {},
-    subscribe: () => () => {},
-    dispose: () => {},
-    myFeedback: async () => [],
-    myFeedbackItem: async () => {
-      throw new Error("not found");
-    },
-    sendMessage: async () => {
-      throw new Error("not found");
-    },
-    ideas: async () => [],
-    vote: async () => {},
-    unvote: async () => {},
-    hasUnreadReply: () => false,
-    branding: undefined,
-    identify: () => {},
-    logo: async () => undefined,
-    assistSettings: async () => ({ suggestions: false, followUpQuestions: false }),
-    suggest: async () => [],
-    review: async () => ({ questions: [], limited: false }),
-    addAttachments: async () => {},
-    ...extras,
-  };
-}
 
 function setup(props: Parameters<typeof FeedbackWidget>[0] = {}, extras: Partial<SeaproofClient> = {}) {
   const submit = vi.fn<SeaproofClient["submit"]>(async () => ({ id: "f1", number: 42 }));
@@ -84,6 +51,23 @@ describe("FeedbackWidget", () => {
     expect(root.style.getPropertyValue("--seaproof-brand-on-primary")).toBe("#111111");
     await waitFor(() => expect(document.querySelector("img.seaproof-logo")?.getAttribute("src")).toBe("blob:logo"));
     expect(logo).toHaveBeenCalledOnce();
+  });
+
+  it("shows Powered by Seaproof when the plan keeps it, and not otherwise", () => {
+    const { unmount } = render(
+      <SeaproofProvider apiKey="sp_test" client={fakeClient(vi.fn(), true, { showPoweredBy: true })}>
+        <FeedbackWidget />
+      </SeaproofProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+    const link = screen.getByRole("link", { name: /Powered by seaproof/ });
+    expect(link.getAttribute("href")).toContain("https://seaproof.io/?utm_source=widget");
+    expect(link.getAttribute("target")).toBe("_blank");
+    unmount();
+
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+    expect(screen.queryByRole("link", { name: /Powered by/ })).toBeNull();
   });
 
   it("saves the report with the first message, with the type and the screenshot taken on opening", async () => {
@@ -348,7 +332,8 @@ describe("screen recording", () => {
 
     const { submit } = setup({ screenshot: false });
     fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
-    fireEvent.click(screen.getByRole("button", { name: "Record the screen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to the report" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Record the screen" }));
 
     const bar = await screen.findByRole("status");
     expect(bar.textContent).toContain("Recording");
@@ -376,7 +361,9 @@ describe("screen recording", () => {
       </SeaproofProvider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "Suggest an idea" }));
-    expect(screen.queryByRole("button", { name: "Record the screen" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add to the report" }));
+    expect(screen.getByRole("menuitem", { name: "Point at it" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Record the screen" })).toBeNull();
   });
   it("suggests known problems while the user writes, and saves a report linked to one", async () => {
     const submit = vi.fn<SeaproofClient["submit"]>(async () => ({ id: "f1", number: 7 }));
@@ -506,7 +493,7 @@ describe("screen recording", () => {
     await new Promise((r) => setTimeout(r, 0));
     write("What happened?", "The button does nothing");
 
-    expect(await screen.findByText("Thanks, it is saved as #42. Anything to add? Otherwise you are done.")).toBeTruthy();
+    expect(await screen.findByText("Thanks, it is saved as #42. Can you show us where it happens?")).toBeTruthy();
     expect(submit).toHaveBeenCalledOnce();
   });
 
@@ -522,11 +509,229 @@ describe("screen recording", () => {
     fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
     write("What happened?", "The button does nothing");
 
-    expect(await screen.findByText("Thanks, it is saved as #42. Anything to add? Otherwise you are done.")).toBeTruthy();
+    expect(await screen.findByText("Thanks, it is saved as #42. Can you show us where it happens?")).toBeTruthy();
     expect(screen.getByLabelText("Add to your report")).toBeTruthy();
     write("Add to your report", "More");
     await waitFor(() => expect(warn).toHaveBeenCalled());
     expect(submit).toHaveBeenCalledOnce();
     warn.mockRestore();
+  });
+
+  it("signs a tester in with a code and offers Do it now when their group may skip triage", async () => {
+    let tester: Awaited<ReturnType<NonNullable<SeaproofClient["signInTester"]>>> | undefined;
+    const listeners = new Set<() => void>();
+    const requestTesterCode = vi.fn(async () => {});
+    const signInTester = vi.fn(async () => {
+      tester = { email: "pia@shop.test", name: "Pia", group: "Decision makers", canFastTrack: true, fastTrackTypes: ["bug"] };
+      listeners.forEach((l) => l());
+      return tester;
+    });
+    const extras: Partial<SeaproofClient> = {
+      requestTesterCode,
+      signInTester,
+      subscribe: (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+    };
+    const submit = vi.fn<SeaproofClient["submit"]>(async () => ({ id: "f1", number: 42 }));
+    const client = fakeClient(submit, true, extras);
+    Object.defineProperty(client, "tester", { get: () => tester });
+    render(
+      <SeaproofProvider apiKey="sp_test" client={client}>
+        <FeedbackWidget screenshot={false} />
+      </SeaproofProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in as tester" }));
+    fireEvent.change(screen.getByLabelText("E-mail"), { target: { value: "pia@shop.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send code" }));
+    await waitFor(() => expect(requestTesterCode).toHaveBeenCalledWith("pia@shop.test"));
+    fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(signInTester).toHaveBeenCalledWith("pia@shop.test", "123456"));
+    expect(await screen.findByText("Pia · Decision makers")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /Do it now/ }));
+    write("What happened?", "The logo is blurry");
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit.mock.calls[0]![0]).toMatchObject({ type: "bug", description: "The logo is blurry", doItNow: true });
+  });
+});
+
+describe("pointing at the app", () => {
+  /** A button in the host app, where the user points. */
+  function appButton() {
+    const button = document.createElement("button");
+    button.textContent = "Pay 349 kr";
+    document.body.appendChild(button);
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 40, y: 300, width: 120, height: 40 }));
+    document.elementsFromPoint = () => [document.querySelector(".seaproof-pick")!, button, document.body];
+    return button;
+  }
+
+  function tapAt(x: number, y: number) {
+    const surface = document.querySelector(".seaproof-pick")!;
+    fireEvent.pointerDown(surface, { clientX: x, clientY: y, pointerId: 1 });
+    fireEvent.pointerUp(surface, { clientX: x, clientY: y, pointerId: 1 });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.querySelectorAll("body > button").forEach((b) => b.remove());
+  });
+
+  /** A scrolling panel of the host app, under the point the user scrolls at. */
+  function appPanel() {
+    const panel = document.createElement("div");
+    panel.style.overflowY = "auto";
+    document.body.appendChild(panel);
+    Object.defineProperties(panel, { scrollHeight: { value: 1000 }, clientHeight: { value: 300 } });
+    panel.scrollBy = vi.fn() as unknown as typeof panel.scrollBy;
+    document.elementsFromPoint = () => [document.querySelector(".seaproof-veil")!, panel, document.body];
+    return panel;
+  }
+
+  it("pauses the app while open: taps on the veil change nothing, but the app scrolls under it", () => {
+    setup({ screenshot: false });
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+    const veil = document.querySelector(".seaproof-veil")!;
+    fireEvent.click(veil);
+    expect(screen.getByRole("dialog", { name: "Send feedback" })).toBeTruthy();
+
+    const panel = appPanel();
+    fireEvent.wheel(veil, { deltaY: 120, clientX: 50, clientY: 50 });
+    expect(panel.scrollBy).toHaveBeenCalledWith({ left: 0, top: 120 });
+    panel.remove();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("scrolls with a touch drag while pointing, and only a tap places a pin", () => {
+    setup({ screenshot: false });
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to the report" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Point at it" }));
+    const panel = appPanel();
+    const surface = document.querySelector(".seaproof-pick")!;
+    fireEvent.pointerDown(surface, { pointerType: "touch", pointerId: 3, clientX: 50, clientY: 200 });
+    fireEvent.pointerMove(surface, { pointerType: "touch", pointerId: 3, clientX: 50, clientY: 150 });
+    fireEvent.pointerUp(surface, { pointerType: "touch", pointerId: 3, clientX: 50, clientY: 150 });
+    expect(panel.scrollBy).toHaveBeenCalledWith({ left: 0, top: 50 });
+    expect(screen.queryByLabelText("Note for pin 1")).toBeNull();
+    expect(screen.getByRole("button", { name: "Skip" })).toBeTruthy();
+    panel.remove();
+  });
+
+  it("waits at the top while the user goes to another screen, then points there", () => {
+    setup({ screenshot: false });
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to the report" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Go to another screen" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("Your report is waiting");
+    expect(screen.queryByRole("button", { name: "Feedback" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Point here" }));
+    expect(screen.getByRole("dialog", { name: "Send feedback" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Skip" })).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("sends what a pin points at with the first message", async () => {
+    const sendMessage = vi.fn(async (_id: string, body: string) => ({ id: "m1", from: "you" as const, body, createdAt: "" }));
+    const { submit } = setup({ screenshot: false }, { sendMessage });
+    appButton();
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Add to the report" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Point at it" }));
+    expect(screen.getByRole("button", { name: "Skip" })).toBeTruthy();
+    tapAt(80, 320);
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+
+    expect(await screen.findByText(/Got it: Button "Pay 349 kr". Now tell us/)).toBeTruthy();
+    expect(screen.getByText("1 pin")).toBeTruthy();
+    write("What happened?", "Nothing happens when I pay");
+
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith("f1", 'Pin 1: Button "Pay 349 kr"'));
+    expect(submit.mock.calls[0]![0].description).toBe("Nothing happens when I pay");
+  });
+
+  it("takes a note at the pin, which can be the whole report", async () => {
+    const sendMessage = vi.fn(async (_id: string, body: string) => ({ id: "m1", from: "you" as const, body, createdAt: "" }));
+    const { submit } = setup({ screenshot: false }, { sendMessage });
+    appButton();
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to the report" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Point at it" }));
+    tapAt(80, 320);
+
+    const note = screen.getByLabelText("Note for pin 1");
+    fireEvent.change(note, { target: { value: "Charges me twice" } });
+    fireEvent.submit(note.closest("form")!);
+    expect(await screen.findByText(/Send it as it is/)).toBeTruthy();
+    // The note shows next to the pin, where it can still be dragged aside.
+    expect(document.querySelector(".seaproof-pin-note[data-movable]")?.textContent).toBe("Charges me twice");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith("f1", 'Pin 1: Button "Pay 349 kr": "Charges me twice"'));
+    expect(submit.mock.calls[0]![0].description).toBe("Charges me twice");
+  });
+
+  it("offers Show where after a problem is saved, and adds the pin to the report", async () => {
+    const sendMessage = vi.fn(async (_id: string, body: string) => ({ id: "m1", from: "you" as const, body, createdAt: "" }));
+    setup({ screenshot: false }, { sendMessage });
+    appButton();
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+    write("What happened?", "Paying does nothing");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show where" }));
+    tapAt(80, 320);
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(await screen.findByText('Pinned to #42: Button "Pay 349 kr". Anything to add about it?')).toBeTruthy();
+    expect(sendMessage).toHaveBeenCalledWith("f1", 'Pin 1: Button "Pay 349 kr"');
+    expect(document.querySelectorAll(".seaproof-pins .seaproof-pin")).toHaveLength(1);
+  });
+
+  it("never offers Show where for ideas", async () => {
+    setup({ screenshot: false });
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
+    write("What would you like?", "Dark mode");
+    expect(await screen.findByText(/the team has it as #42/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show where" })).toBeNull();
+  });
+
+  it("can move the conversation by its grip, and double-click puts it back", () => {
+    setup({ screenshot: false });
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+    const grip = screen.getByRole("button", { name: "Move the conversation" });
+    const chat = grip.closest("form")!;
+    vi.spyOn(chat, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 580, y: 300, width: 420, height: 400 }));
+
+    fireEvent.pointerDown(grip, { clientX: 790, clientY: 300, pointerId: 1 });
+    fireEvent.pointerMove(grip, { clientX: 490, clientY: 200, pointerId: 1 });
+    fireEvent.pointerUp(grip, { clientX: 490, clientY: 200, pointerId: 1 });
+    expect(chat.style.translate).toBe("-300px -100px");
+
+    fireEvent.doubleClick(grip);
+    expect(chat.style.translate).toBe("");
+  });
+
+  it("leaves pointing with Esc, without closing the conversation", () => {
+    setup({ screenshot: false });
+    fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to the report" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Point at it" }));
+    expect(document.querySelector(".seaproof-pick")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector(".seaproof-pick")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Send feedback" })).toBeTruthy();
+    expect(screen.getByLabelText("What happened?")).toBeTruthy();
   });
 });

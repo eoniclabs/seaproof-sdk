@@ -45,10 +45,15 @@ describe("diagnostics", () => {
     expect(window.fetch).toBe(realFetch);
   });
 
-  it("attaches diagnostics for testers and reports crashes on its own", async () => {
+  it("attaches diagnostics for testers and sends uncaught errors to the Errors page", async () => {
     const bodies: Record<string, unknown>[] = [];
+    const batches: { events: Record<string, unknown>[] }[] = [];
     const sdkFetch = vi.fn(async (url: string, init: RequestInit) => {
       if (url.endsWith("/whoami")) return json(200, { projectId: "p1", projectName: "Shop", environment: "test" });
+      if (url.endsWith("/api/v1/sdk/errors")) {
+        batches.push(JSON.parse(init.body as string) as { events: Record<string, unknown>[] });
+        return json(202, { accepted: 1, stored: 1 });
+      }
       if (url.endsWith("/api/v1/sdk/feedback")) {
         const body = JSON.parse(init.body as string) as { attachments: unknown[] };
         bodies.push(body);
@@ -56,18 +61,44 @@ describe("diagnostics", () => {
       }
       return new Response(null, { status: 200 });
     });
-    const client = createSeaproof({ apiKey, endpoint: "https://api.test", fetch: sdkFetch as unknown as typeof fetch, reportCrashes: true });
+    const client = createSeaproof({ apiKey, endpoint: "https://api.test", fetch: sdkFetch as unknown as typeof fetch });
     uninstall = () => client.dispose();
     expect(client.isTesterMode).toBe(false);
+
+    // Before the environment is known the error waits; a test environment then sends it.
+    client.log("opened cart");
+    window.dispatchEvent(new ErrorEvent("error", { message: "Uncaught TypeError: x is undefined", error: new TypeError("x is undefined") }));
     await client.start();
     expect(client.isTesterMode).toBe(true);
+    await vi.waitFor(() => expect(batches).toHaveLength(1));
+    const event = batches[0]!.events[0]!;
+    expect(event).toMatchObject({ type: "TypeError", message: "x is undefined", handled: false, sessionId: client.sessionId });
+    expect(event.breadcrumbs).toEqual([{ at: expect.any(String), kind: "log", message: "opened cart" }]);
+    expect(bodies).toHaveLength(0);
 
-    client.log("opened cart");
     await client.submit({ description: "Broken" });
     expect(bodies[0]!.attachments).toEqual([{ kind: "log", fileName: "diagnostics.ndjson", contentType: "application/x-ndjson", sizeBytes: expect.any(Number) }]);
+    expect(bodies[0]!.context).toMatchObject({ sessionId: client.sessionId });
 
-    for (const m of ["x", "x", "y"]) window.dispatchEvent(new ErrorEvent("error", { message: m, error: new Error(m) }));
-    await vi.waitFor(() => expect(bodies).toHaveLength(3));
-    expect(bodies[1]).toMatchObject({ type: "bug", title: "Crash: x", context: { custom: { "seaproof.source": "crash" } } });
+    client.captureException(new RangeError("too far"), { fingerprint: "paging" });
+    // Errors are gathered for a second before they are sent together.
+    await vi.waitFor(() => expect(batches).toHaveLength(2), { timeout: 3000 });
+    expect(batches[1]!.events[0]).toMatchObject({ type: "RangeError", handled: true, fingerprint: "paging" });
+  });
+
+  it("keeps errors from production keys unless reportErrors is set", async () => {
+    const sent: string[] = [];
+    const sdkFetch = vi.fn(async (url: string) => {
+      if (url.endsWith("/whoami")) return json(200, { projectId: "p1", projectName: "Shop", environment: "production" });
+      sent.push(url);
+      return json(202, { accepted: 1, stored: 1 });
+    });
+    const client = createSeaproof({ apiKey, endpoint: "https://api.test", fetch: sdkFetch as unknown as typeof fetch });
+    uninstall = () => client.dispose();
+    client.captureException(new Error("early"));
+    await client.start();
+    client.captureException(new Error("late"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toEqual([]);
   });
 });

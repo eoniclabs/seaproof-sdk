@@ -1,5 +1,21 @@
+## 0.1.0-beta.2
+
+- **Do it now** is offered only for the types the tester's group may use
+  (`SeaproofTester.fastTrackTypes`, `canFastTrackType`). Older servers without the field keep
+  offering it for every type but questions.
+
+- "Powered by seaproof" at the bottom of the panel on plans that keep it (Free and Team), as the
+  server says in whoami (`SeaproofController.showPoweredBy`). Opens seaproof.io with `url_launcher`.
+  New optional texts `SeaproofStrings.poweredBy` and `opensInBrowser`; `SeaproofMark.waterOpacity`.
+- Errors go to the new Errors page instead of the inbox, grouped by problem and linked to reports
+  from the same app session (`SeaproofController.sessionId`). On by default for test keys;
+  `SeaproofConfig.reportErrors` decides. `Seaproof.captureException` sends caught errors.
+  `reportCrashes` is deprecated and turns on `reportErrors`.
+
 ## 0.1.0-beta.1
 
+- Testers sign in from the panel's test strip with an e-mail code (test and staging keys
+  only), and testers whose group may use the fast track get **Do it now**.
 - First beta, for testing against Seaproof staging. Pass the deployment's address as
   `endpoint` in `SeaproofConfig`; without it the SDK uses https://api.seaproof.io.
 - The feedback panel keeps its fields and send button above the software keyboard.

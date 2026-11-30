@@ -66,13 +66,16 @@ abstract final class SeaproofTokens {
 /// unless the platform asks for less motion.
 class SeaproofMark extends StatelessWidget {
   /// Creates the mark.
-  const SeaproofMark({super.key, this.size = 64, this.color});
+  const SeaproofMark({super.key, this.size = 64, this.color, this.waterOpacity = 1});
 
   /// Width and height.
   final double size;
 
   /// Ring and water. Defaults to the theme's primary colour.
   final Color? color;
+
+  /// How strongly the water is drawn, from 0 to 1: lower for a small, quiet mark.
+  final double waterOpacity;
 
   @override
   Widget build(BuildContext context) {
@@ -85,7 +88,7 @@ class SeaproofMark extends StatelessWidget {
         curve: SeaproofTokens.swell,
         builder: (context, fill, _) => CustomPaint(
           size: Size.square(size),
-          painter: _MarkPainter(color: color, fill: fill),
+          painter: _MarkPainter(color: color, fill: fill, waterOpacity: waterOpacity),
         ),
       ),
     );
@@ -93,10 +96,11 @@ class SeaproofMark extends StatelessWidget {
 }
 
 class _MarkPainter extends CustomPainter {
-  _MarkPainter({required this.color, required this.fill});
+  _MarkPainter({required this.color, required this.fill, required this.waterOpacity});
 
   final Color color;
   final double fill;
+  final double waterOpacity;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -108,7 +112,13 @@ class _MarkPainter extends CustomPainter {
       ..translate(centre.dx, centre.dy)
       ..scale(1, fill)
       ..translate(-centre.dx, -centre.dy)
-      ..drawArc(Rect.fromCircle(center: centre, radius: radius), 0, math.pi, true, Paint()..color = color)
+      ..drawArc(
+        Rect.fromCircle(center: centre, radius: radius),
+        0,
+        math.pi,
+        true,
+        Paint()..color = color.withValues(alpha: color.a * waterOpacity),
+      )
       ..restore()
       ..drawCircle(
         centre,
@@ -125,5 +135,5 @@ class _MarkPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_MarkPainter old) => old.color != color || old.fill != fill;
+  bool shouldRepaint(_MarkPainter old) => old.color != color || old.fill != fill || old.waterOpacity != waterOpacity;
 }

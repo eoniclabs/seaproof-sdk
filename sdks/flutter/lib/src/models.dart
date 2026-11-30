@@ -137,6 +137,7 @@ final class FeedbackContext {
     this.sdkVersion,
     this.commit,
     this.custom = const {},
+    this.sessionId,
   });
 
   /// For example `flutter-android` or `flutter-macos`.
@@ -166,6 +167,10 @@ final class FeedbackContext {
   /// Free-form metadata, for example a build flavour or feature flags.
   final Map<String, String> custom;
 
+  /// Set by the SDK: the app session the report or error comes from, which links the two on
+  /// the Errors page.
+  final String? sessionId;
+
   /// JSON for the API.
   Map<String, Object?> toJson() => {
     'platform': platform,
@@ -177,6 +182,7 @@ final class FeedbackContext {
     'sdkVersion': sdkVersion,
     'commit': commit,
     'custom': custom,
+    'sessionId': ?sessionId,
   };
 }
 
@@ -192,6 +198,7 @@ final class FeedbackDraft {
     this.mayContact = false,
     this.attachments = const [],
     this.linkedTo,
+    this.doItNow = false,
   });
 
   /// What kind of report.
@@ -217,6 +224,70 @@ final class FeedbackDraft {
 
   /// The known problem or public idea this is about, from [SeaproofClient.suggest]. The team sees the link.
   final String? linkedTo;
+
+  /// The signed-in tester chose Do it now: a small, clear change may skip triage (fast track).
+  /// Only sent when [SeaproofTester.canFastTrackType] allows the type; the project's rules decide what happens.
+  final bool doItNow;
+}
+
+/// The person signed in as a tester in a test environment, whatever account the app itself
+/// uses. Their group decides what the team's AI agents may do with their reports.
+final class SeaproofTester {
+  /// Creates a tester.
+  const SeaproofTester({
+    required this.email,
+    required this.group,
+    this.name,
+    this.canFastTrack = false,
+    this.fastTrackTypes,
+  });
+
+  /// Reads the API's JSON.
+  factory SeaproofTester.fromJson(Map<String, Object?> json) => SeaproofTester(
+    email: json['email']! as String,
+    name: json['name'] as String?,
+    group: json['group']! as String,
+    canFastTrack: json['canFastTrack'] == true,
+    fastTrackTypes: switch (json['fastTrackTypes']) {
+      final List<Object?> names => [
+        for (final name in names) ?FeedbackType.values.where((t) => t.name == name).firstOrNull,
+      ],
+      _ => null,
+    },
+  );
+
+  /// Their e-mail address.
+  final String email;
+
+  /// Their name, as the team knows them.
+  final String? name;
+
+  /// The team's name for their group, such as `Testers` or `Decision makers`.
+  final String group;
+
+  /// The panel offers Do it now for some type: their group may skip triage and the project has
+  /// fast track on.
+  final bool canFastTrack;
+
+  /// The types the panel offers Do it now for. Null from older Seaproof servers, where
+  /// [canFastTrack] covers every type but questions.
+  final List<FeedbackType>? fastTrackTypes;
+
+  /// Whether they may ask Do it now for a report of [type]; never for questions.
+  bool canFastTrackType(FeedbackType type) =>
+      canFastTrack && type != FeedbackType.question && (fastTrackTypes?.contains(type) ?? true);
+}
+
+/// A tester session started with an e-mail code.
+final class TesterSession {
+  /// Creates a session.
+  const TesterSession({required this.token, required this.tester});
+
+  /// The secret the SDK sends as `X-Seaproof-Tester`. Keep it like a password.
+  final String token;
+
+  /// Who signed in.
+  final SeaproofTester tester;
 }
 
 /// What the API returned for a sent report.
@@ -245,6 +316,7 @@ final class SeaproofProject {
     this.environmentName,
     this.branding = const SeaproofBranding(),
     this.launcher,
+    this.showPoweredBy = false,
   });
 
   /// The project id.
@@ -271,6 +343,10 @@ final class SeaproofProject {
 
   /// The project's built-in feedback button settings, or null to keep the SDK defaults.
   final SeaproofLauncherSettings? launcher;
+
+  /// Whether the panel shows "Powered by Seaproof". The organization's plan decides it on the
+  /// server; false from older APIs.
+  final bool showPoweredBy;
 }
 
 /// Where the project's feedback button starts.

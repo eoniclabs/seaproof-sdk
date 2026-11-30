@@ -76,6 +76,13 @@ class _SeaproofHostState extends State<SeaproofHost> {
   Timer? _recordingTicker;
   SeaproofRecording? _recording;
 
+  /// Counts the app's scrolls, so the panel knows when its screenshot is out of date.
+  final ValueNotifier<int> _appScrolls = ValueNotifier(0);
+
+  /// The panel is set aside while the user goes to another screen of the app.
+  bool _away = false;
+  final FeedbackPanelLink _panelLink = FeedbackPanelLink();
+
   @override
   void initState() {
     super.initState();
@@ -94,6 +101,7 @@ class _SeaproofHostState extends State<SeaproofHost> {
 
   @override
   void dispose() {
+    _appScrolls.dispose();
     _recordingTicker?.cancel();
     unawaited(_recorder?.stop());
     _detach();
@@ -162,6 +170,11 @@ class _SeaproofHostState extends State<SeaproofHost> {
   }
 
   Future<void> _onShowRequest(ShowRequest request) async {
+    // Asking for the panel while it waits brings it back.
+    if (_away) {
+      _comeBack(point: false);
+      return;
+    }
     if (_open != null || _opening) {
       return;
     }
@@ -209,6 +222,31 @@ class _SeaproofHostState extends State<SeaproofHost> {
         _recording = recording;
       });
     }
+  }
+
+  void _comeBack({required bool point}) {
+    setState(() => _away = false);
+    _panelLink.cameBack(point: point);
+  }
+
+  /// What of the app is under [position] (global logical pixels), as if Seaproof were not on top.
+  HitTestResult? _hitTestApp(Offset position) {
+    final boundary = _boundaryKey.currentContext?.findRenderObject();
+    if (boundary is! RenderBox || !boundary.attached || !boundary.hasSize) {
+      return null;
+    }
+    // Global positions are relative to the view's root box, not the device pixels of the view itself.
+    RenderObject root = boundary;
+    while (root.parent?.parent != null) {
+      root = root.parent!;
+    }
+    final result = BoxHitTestResult();
+    final hit = result.addWithPaintTransform(
+      transform: boundary.getTransformTo(root),
+      position: position,
+      hitTest: (result, local) => boundary.hitTest(result, position: local),
+    );
+    return hit ? result : null;
   }
 
   /// The app as it looks now, with masked areas blacked out, as PNG. Null if it fails.
@@ -300,7 +338,13 @@ class _SeaproofHostState extends State<SeaproofHost> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            RepaintBoundary(key: _boundaryKey, child: widget.child),
+            NotificationListener<ScrollUpdateNotification>(
+              onNotification: (_) {
+                _appScrolls.value++;
+                return false;
+              },
+              child: RepaintBoundary(key: _boundaryKey, child: widget.child),
+            ),
             if (open == null && _controller.triggers.contains(SeaproofTrigger.floatingButton))
               if (launcher == null)
                 SeaproofFloater(
@@ -317,7 +361,7 @@ class _SeaproofHostState extends State<SeaproofHost> {
             if (open != null)
               Positioned.fill(
                 child: Offstage(
-                  offstage: _recorder != null,
+                  offstage: _recorder != null || _away,
                   child: Theme(
                     data: themeData,
                     child: FeedbackPanel(
@@ -329,10 +373,39 @@ class _SeaproofHostState extends State<SeaproofHost> {
                       recording: _recording,
                       onRecord: _controller.allowScreenRecording ? _startRecording : null,
                       onRemoveRecording: () => setState(() => _recording = null),
+                      // The panel covers the app exactly, so the app's coordinates are the panel's.
+                      maskRects: () => switch (_boundaryKey.currentContext?.findRenderObject()) {
+                        final RenderObject boundary => _masks.rectsIn(boundary),
+                        null => const <Rect>[],
+                      },
+                      hitTestApp: _hitTestApp,
+                      appScrolls: _appScrolls,
+                      capture: _capture,
+                      onAway: () => setState(() => _away = true),
+                      link: _panelLink,
                       onClose: () => setState(() {
                         _open = null;
+                        _away = false;
                         _recording = null;
                       }),
+                    ),
+                  ),
+                ),
+              ),
+            if (_away)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: SafeArea(
+                  child: Center(
+                    child: Theme(
+                      data: themeData,
+                      child: _AwayBar(
+                        strings: strings,
+                        onPoint: () => _comeBack(point: true),
+                        onBack: () => _comeBack(point: false),
+                      ),
                     ),
                   ),
                 ),
@@ -356,6 +429,69 @@ class _SeaproofHostState extends State<SeaproofHost> {
       ),
     );
   }
+}
+
+/// Shown while the user goes to another screen of the app: back to the conversation, or point right away.
+class _AwayBar extends StatelessWidget {
+  const _AwayBar({required this.strings, required this.onPoint, required this.onBack});
+
+  final SeaproofStrings strings;
+  final VoidCallback onPoint;
+  final VoidCallback onBack;
+
+  // Dark whatever the app's theme, like the recording bar.
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+    child: Material(
+      key: const ValueKey('seaproof-away'),
+      elevation: 6,
+      shape: const StadiumBorder(),
+      color: SeaproofTokens.ink,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
+        child: DefaultTextStyle.merge(
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(child: Text(strings.awayWaiting, overflow: TextOverflow.ellipsis)),
+              // The hint fits on wide screens only.
+              if (MediaQuery.sizeOf(context).width >= 600) ...[
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    strings.awayHint,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w400, color: Color(0xFF9DB2C2)),
+                  ),
+                ),
+              ],
+              const SizedBox(width: 10),
+              FilledButton.icon(
+                key: const ValueKey('seaproof-point-here'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: SeaproofTokens.ink,
+                  shape: const StadiumBorder(),
+                  minimumSize: const Size(64, 36),
+                ),
+                onPressed: onPoint,
+                icon: const Icon(Icons.place_outlined, size: 18),
+                label: Text(strings.pointHere),
+              ),
+              TextButton(
+                key: const ValueKey('seaproof-away-back'),
+                style: TextButton.styleFrom(foregroundColor: Colors.white, minimumSize: const Size(48, 36)),
+                onPressed: onBack,
+                child: Text(strings.back),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 /// Shown while recording, so the user can stop.

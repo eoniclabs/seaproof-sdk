@@ -86,6 +86,19 @@ const SeaproofFeedbackButton(type: FeedbackType.idea, label: 'Suggest a feature'
 Seaproof.show(type: FeedbackType.bug)                            // from your own widget
 ```
 
+### Tester sign-in and Do it now
+
+With a test or staging key, the test strip at the top of the panel offers **Sign in as tester**.
+The tester enters their own e-mail address and the six-digit code Seaproof sends to it, so the
+team knows who reported even on a shared test account. The session is kept on the device for
+30 days, and the strip shows the tester's name and group with **Sign out**. Testers in a group
+that may use the fast track also get a **Do it now** switch, for the types their group may use
+(`SeaproofTester.canFastTrackType`). Who
+may sign in, and what each group may do, is set up under **Reporters** in the admin; see
+[fast track](../../docs/fast-track.md). Production keys never show sign-in or send a session.
+
+`Seaproof.instance.tester` is the signed-in tester, or null.
+
 You can override any of these defaults:
 
 ```dart
@@ -131,11 +144,15 @@ void _record(RequestOptions o, int? status, [String? error]) => Seaproof.recordR
 );
 ```
 
-Turn on `SeaproofConfig(reportCrashes: true)` to send a bug report automatically when an
-uncaught error happens. Each report includes the diagnostics. The SDK sends each distinct
-error once, and at most three per session. The inbox marks these as *Automatic crash
-report*. You can switch off parts of the capture with `captureConsole` and `captureErrors`,
-and choose what is sent with `includeDiagnostics`.
+Uncaught errors go to the project's **Errors** page, grouped by problem and linked to the
+reports sent in the same app session, with the last diagnostics lines as breadcrumbs. They are on
+by default for test keys and off for production keys; `SeaproofConfig(reportErrors: true)` or
+`false` decides yourself. Until the key's environment is known, errors wait. Send errors your app
+catches with `Seaproof.captureException(error, stack, fingerprint: ..., custom: {...})`.
+`reportCrashes` is deprecated: it turns on `reportErrors`, and errors no longer become inbox
+reports. See [Errors in context](https://seaproof.io/docs/error-tracking.md). You can switch off
+parts of the capture with `captureConsole` and `captureErrors`, and choose what is sent with
+`includeDiagnostics`.
 
 ## Users
 
@@ -256,6 +273,10 @@ A colour and logo set under **Branding** in the Seaproof admin reach the app wit
 The colour is used only when neither `SeaproofTheme` sets a `primaryColor`, and then with black
 or white text, whichever reads better. The logo appears at the top of the panel. Turn both off
 with `SeaproofConfig(useProjectBranding: false)`.
+
+On the Free and Team plans, a small "Powered by seaproof" link sits at the bottom of the panel and
+opens seaproof.io in the browser. The plan decides it on the server; Business and Enterprise leave it
+out. Its text is `SeaproofStrings.poweredBy`.
 
 ### Feedback button placement
 

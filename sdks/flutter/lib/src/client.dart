@@ -41,7 +41,17 @@ final class SeaproofClient {
   /// The header that carries the installation's reporter key (a random secret per installation).
   static const reporterKeyHeader = 'X-Seaproof-Reporter';
 
-  Map<String, String> get _headers => {'X-Seaproof-Key': apiKey, 'Accept': 'application/json'};
+  /// The header that carries a signed-in tester's session (test environments only).
+  static const testerHeader = 'X-Seaproof-Tester';
+
+  /// The signed-in tester's session token. The controller sets it only for test environments.
+  String? testerToken;
+
+  Map<String, String> get _headers => {
+    'X-Seaproof-Key': apiKey,
+    'Accept': 'application/json',
+    testerHeader: ?testerToken,
+  };
 
   /// The signed-in user. With an id and a [SeaproofUser.userHash], their conversations and
   /// votes are shared by all their devices; see `Seaproof.identify`.
@@ -55,6 +65,19 @@ final class SeaproofClient {
       'X-Seaproof-User-Hash': hash,
     },
   };
+
+  /// Sends up to 20 errors to the Errors page. The events are built by `SeaproofController`.
+  ///
+  /// The [reporterKey] (and a verified [user]) only count how many people an error hit.
+  Future<void> sendErrors(List<Map<String, Object?>> events, {String? reporterKey}) async {
+    await _send(
+      () => _http.post(
+        _uri('/api/v1/sdk/errors'),
+        headers: {...(reporterKey == null ? _headers : _reporterHeaders(reporterKey)), 'Content-Type': 'application/json'},
+        body: jsonEncode({'events': events}),
+      ),
+    );
+  }
 
   /// The project and environment of the key.
   Future<SeaproofProject> whoAmI() async {
@@ -76,6 +99,7 @@ final class SeaproofClient {
         final Map<String, Object?> value => SeaproofLauncherSettings.fromJson(value),
         _ => null,
       },
+      showPoweredBy: body['showPoweredBy'] == true,
     );
   }
 
@@ -124,6 +148,7 @@ final class SeaproofClient {
           'description': draft.description,
           'severity': draft.severity?.name,
           'linkedTo': draft.linkedTo,
+          if (draft.doItNow) 'doItNow': true,
           'reporter': draft.user?.toJson(mayContact: draft.mayContact) ?? {'mayContact': draft.mayContact},
           'context': context.toJson(),
           'attachments': [
@@ -147,6 +172,38 @@ final class SeaproofClient {
 
     return SubmittedFeedback(id: id, number: (body['number']! as num).toInt(), failedUploads: failed);
   }
+
+  /// Sends a six-digit sign-in code to a tester's [email]. Completes the same whether or not the
+  /// address may sign in, so it never tells who is known. Test environments only.
+  Future<void> requestTesterCode(String email) => _send(
+    () => _http.post(
+      _uri('/api/v1/sdk/testers/code'),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({'email': email}),
+    ),
+  );
+
+  /// Signs a tester in with the [code] from the e-mail. The session lasts 30 days.
+  Future<TesterSession> signInTester(String email, String code) async {
+    final body = await _sendObject(
+      () => _http.post(
+        _uri('/api/v1/sdk/testers/session'),
+        headers: {..._headers, 'Content-Type': 'application/json'},
+        body: jsonEncode({'email': email, 'code': code}),
+      ),
+    );
+    return TesterSession(
+      token: body['token']! as String,
+      tester: SeaproofTester.fromJson(body['tester']! as Map<String, Object?>),
+    );
+  }
+
+  /// The tester behind [testerToken]. Throws with status 401 when the session has ended.
+  Future<SeaproofTester> tester() async =>
+      SeaproofTester.fromJson(await _sendObject(() => _http.get(_uri('/api/v1/sdk/testers/me'), headers: _headers)));
+
+  /// Ends the session in [testerToken].
+  Future<void> signOutTester() => _send(() => _http.delete(_uri('/api/v1/sdk/testers/session'), headers: _headers));
 
   /// Feedback sent with [reporterKey], newest first.
   Future<List<OwnFeedback>> myFeedback(String reporterKey) async {

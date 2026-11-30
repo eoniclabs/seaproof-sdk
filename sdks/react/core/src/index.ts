@@ -1,12 +1,16 @@
 export { createSeaproof, newConversationId } from "./client";
 export type { SeaproofClient } from "./client";
 export { browserContext } from "./context";
+export { canFastTrackType } from "./fastTrack";
 export { Diagnostics, installCapture, redactUrl } from "./diagnostics";
 export type { CaptureOptions, DiagnosticEntry, DiagnosticKind } from "./diagnostics";
+export type { Breadcrumb, ErrorEventPayload } from "./errorReporter";
 export { describeError, ERROR_REFERENCE_URL, SeaproofError } from "./errors";
 export { canRecordScreen, ScreenRecorder } from "./recorder";
 export type { RecorderOptions, ScreenRecording } from "./recorder";
 export { defaultStorage, ReporterIdentity } from "./reporter";
-export { captureScreenshot, excludedFromScreenshot } from "./screenshot";
+export { describeElement, drawPins, elementAt, nearestPoint, pinLabel, pinMessage } from "./pointing";
+export type { Box, Pin, PointedElement, ScreenshotFrame } from "./pointing";
+export { captureScreenshot, captureScreenshotWithFrame, excludedFromScreenshot } from "./screenshot";
 export { SDK_VERSION } from "./version";
 export type * from "./types";

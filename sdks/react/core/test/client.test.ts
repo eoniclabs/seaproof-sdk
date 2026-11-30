@@ -29,6 +29,18 @@ describe("createSeaproof", () => {
     expect(client.launcher).toEqual(launcher);
   });
 
+  it("shows Powered by Seaproof only once the server says the plan has it", async () => {
+    const answers = [{ showPoweredBy: true }, { showPoweredBy: false }, {}];
+    for (const extra of answers) {
+      const fetch = vi.fn(async () => json(200, { projectId: "p1", projectName: "Shop", mode: "production", ...extra }));
+      const client = createSeaproof({ apiKey, branding: false, fetch: fetch as unknown as typeof globalThis.fetch });
+
+      expect(client.showPoweredBy).toBe(false);
+      await client.start();
+      expect(client.showPoweredBy).toBe(extra.showPoweredBy === true);
+    }
+  });
+
   it("submits feedback, uploads each file to its presigned URL and marks it uploaded", async () => {
     const calls: { url: string; init: RequestInit }[] = [];
     const fetch = vi.fn(async (url: string, init: RequestInit) => {
@@ -169,5 +181,46 @@ describe("createSeaproof", () => {
 
     await client.submit({ type: "bug", description: "Same here", linkedTo: "k1" });
     expect(JSON.parse(calls.at(-1)!.init.body as string).linkedTo).toBe("k1");
+  });
+
+  it("signs a tester in, sends their session in test environments only and asks for Do it now when allowed", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    let mode = "test";
+    const tester = { email: "po@shop.test", name: "Pia", group: "Decision makers", canFastTrack: true };
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith("/whoami")) return json(200, { projectId: "p1", projectName: "Shop", environment: mode, mode });
+      if (url.endsWith("/testers/code")) return new Response(null, { status: 202 });
+      if (url.endsWith("/testers/session") && init.method === "POST") return json(200, { token: "spts_abc", expiresAt: "2026-12-24T00:00:00Z", tester });
+      if (url.endsWith("/testers/me")) return json(200, tester);
+      if (url.endsWith("/sdk/feedback")) return json(201, { id: "f1", number: 1, uploads: [] });
+      return new Response(null, { status: 204 });
+    });
+    const storage = memoryStorage();
+    const client = createSeaproof({ apiKey, endpoint: "https://api.test", storage, diagnostics: false, fetch: fetch as unknown as typeof globalThis.fetch });
+    await client.start();
+
+    await client.requestTesterCode!("po@shop.test");
+    expect(await client.signInTester!("po@shop.test", "123456")).toEqual(tester);
+    expect(client.tester).toEqual(tester);
+    await client.submit({ type: "idea", description: "Rename Basket", doItNow: true });
+    const submitted = calls.find((c) => c.url.endsWith("/sdk/feedback"))!;
+    expect((submitted.init.headers as Record<string, string>)["X-Seaproof-Tester"]).toBe("spts_abc");
+    expect(JSON.parse(submitted.init.body as string).doItNow).toBe(true);
+
+    // A new client in the same browser picks the session up; a production key never sends it.
+    mode = "production";
+    calls.length = 0;
+    const production = createSeaproof({ apiKey, endpoint: "https://api.test", storage, diagnostics: false, fetch: fetch as unknown as typeof globalThis.fetch });
+    await production.start();
+    await production.submit({ type: "idea", description: "Ship it", doItNow: true });
+    const sent = calls.find((c) => c.url.endsWith("/sdk/feedback"))!;
+    expect((sent.init.headers as Record<string, string>)["X-Seaproof-Tester"]).toBeUndefined();
+    expect(JSON.parse(sent.init.body as string).doItNow).toBeUndefined();
+    expect(production.tester).toBeUndefined();
+
+    await client.signOutTester!();
+    expect(client.tester).toBeUndefined();
+    expect(storage.getItem("seaproof.tester-session")).toBe("");
   });
 });

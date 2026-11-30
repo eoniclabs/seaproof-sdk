@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/cupertino.dart' show CupertinoLocalizations, DefaultCupertinoLocalizations;
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:seaproof/seaproof.dart';
@@ -94,7 +95,8 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('seaproof-send')));
       await settle(tester);
 
-      expect(find.text('Report #7 was sent. You can add more details here.'), findsOneWidget);
+      expect(find.text('Thanks, it is saved as #7. Can you show us where it happens?'), findsOneWidget);
+      expect(find.byKey(const ValueKey('seaproof-quick-point')), findsOneWidget, reason: 'pointing is offered');
       expect(find.text('Close chat'), findsOneWidget);
       expect(find.byKey(const ValueKey('seaproof-pending-screenshot')), findsNothing, reason: 'sent with the report');
       final body = api.submissions.single;
@@ -389,7 +391,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getBottomRight(description).dy, lessThanOrEqualTo(874 - 336));
       expect(tester.getBottomRight(send).dy, lessThanOrEqualTo(874 - 336));
-      expect(tester.getTopLeft(send).dy, greaterThanOrEqualTo(tester.getBottomRight(description).dy));
+      expect(tester.getTopLeft(send).dx, greaterThanOrEqualTo(tester.getBottomRight(description).dx));
       await tester.tapAt(tester.getTopLeft(find.byKey(const ValueKey('seaproof-conversation'))) + const Offset(8, 8));
       expect(calls.last.method, 'blur');
       tester.view.viewInsets = const FakeViewPadding();
@@ -448,7 +450,13 @@ void main() {
       await settle(tester);
     }
 
-    await markUp(find.byKey(const ValueKey('seaproof-mark')));
+    Future<void> drawFromMenu() async {
+      await tester.tap(find.byKey(const ValueKey('seaproof-plus')));
+      await tester.pumpAndSettle();
+      await markUp(find.byKey(const ValueKey('seaproof-mark')));
+    }
+
+    await drawFromMenu();
     expect(find.text('Screenshot, marked up'), findsOneWidget);
 
     await tester.enterText(find.byKey(const ValueKey('seaproof-description')), 'The total is wrong');
@@ -457,7 +465,7 @@ void main() {
     final sent = (api.submissions.single['attachments']! as List).cast<Map<String, Object?>>();
     expect(sent.map((a) => a['fileName']), contains('screenshot-marked.png'));
 
-    await markUp(find.byKey(const ValueKey('seaproof-quick-mark')));
+    await drawFromMenu();
     expect(find.text('The screenshot is attached to #7.'), findsOneWidget);
     final added = (api.addedAttachments.single['attachments']! as List).cast<Map<String, Object?>>();
     expect(added.single['fileName'], 'screenshot-marked.png');
@@ -468,6 +476,112 @@ void main() {
     expect(api.messages, ['It shows 0 kr']);
     expect(find.text('Added to #7.'), findsOneWidget);
     expect(api.submissions, hasLength(1), reason: 'later messages add to the same report');
+  });
+
+  testWidgets('a tester signs in with an e-mail code and asks for the fast track', (tester) async {
+    final controller = controllerFor(const SeaproofConfig(apiKey: 'sp_test_key_123456789', mode: SeaproofMode.tester));
+    await tester.runAsync(controller.start);
+    await tester.pumpWidget(app(controller));
+    controller.show();
+    await settle(tester);
+
+    expect(
+      find.byKey(const ValueKey('seaproof-do-it-now'), skipOffstage: false),
+      findsNothing,
+      reason: 'not signed in',
+    );
+    await tester.tap(find.byKey(const ValueKey('seaproof-tester-sign-in-button')));
+    await settle(tester);
+
+    expect(find.byKey(const ValueKey('seaproof-tester-sign-in')), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('seaproof-tester-email')), 'po@shop.test');
+    await tester.pump();
+    await tester.ensureVisible(find.byKey(const ValueKey('seaproof-tester-submit')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('seaproof-tester-submit')));
+    await settle(tester);
+    expect(api.testerCodes, ['po@shop.test']);
+    expect(find.text('If po@shop.test may test this app, a six-digit code is on its way.'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const ValueKey('seaproof-tester-code')), '000000');
+    await tester.pump();
+    await tester.ensureVisible(find.byKey(const ValueKey('seaproof-tester-submit')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('seaproof-tester-submit')));
+    await settle(tester);
+    expect(find.text('That code did not work. Check it, or ask for a new one.'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const ValueKey('seaproof-tester-code')), '123456');
+    await tester.pump();
+    await tester.ensureVisible(find.byKey(const ValueKey('seaproof-tester-submit')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('seaproof-tester-submit')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('seaproof-tester-sign-in')), findsNothing);
+    expect(find.text('Pia · Decision makers'), findsOneWidget);
+    expect(await storage.read('seaproof.tester-session'), 'session-1');
+
+    final doItNow = find.byKey(const ValueKey('seaproof-do-it-now'), skipOffstage: false);
+    await tester.ensureVisible(doItNow);
+    await tester.pumpAndSettle();
+    await tester.tap(doItNow);
+    await tester.pump();
+    await tester.enterText(find.byKey(const ValueKey('seaproof-description')), 'Rename Buy to Pay now');
+    await tester.tap(find.byKey(const ValueKey('seaproof-send')));
+    await settle(tester);
+
+    final submit = api.requests.lastWhere((r) => r.method == 'POST' && r.url.path == '/api/v1/sdk/feedback');
+    expect(submit.headers['X-Seaproof-Tester'], 'session-1');
+    expect(api.submissions.single['doItNow'], isTrue);
+  });
+
+  testWidgets('a stored tester session is resumed, and Do it now follows the group\'s types', (tester) async {
+    api.tester = {
+      ...api.tester,
+      'fastTrackTypes': ['bug'],
+    };
+    api.testerToken = 'session-1';
+    await storage.write('seaproof.tester-session', 'session-1');
+    final controller = controllerFor(const SeaproofConfig(apiKey: 'sp_test_key_123456789', mode: SeaproofMode.tester));
+    await tester.runAsync(controller.start);
+    expect(controller.tester?.group, 'Decision makers');
+
+    await tester.pumpWidget(app(controller));
+    controller.show();
+    await settle(tester);
+    final doItNow = find.byKey(const ValueKey('seaproof-do-it-now'), skipOffstage: false);
+    expect(doItNow, findsOneWidget);
+    final idea = find.byKey(const ValueKey('seaproof-type-idea'), skipOffstage: false);
+    await tester.ensureVisible(idea);
+    await tester.pump();
+    await tester.tap(idea);
+    await tester.pump();
+    expect(doItNow, findsNothing, reason: 'the group may only fast-track bugs');
+
+    await tester.tap(find.byKey(const ValueKey('seaproof-tester-sign-out')));
+    await settle(tester);
+    expect(controller.tester, isNull);
+    expect(find.byKey(const ValueKey('seaproof-tester-sign-in-button')), findsOneWidget);
+    expect(await storage.read('seaproof.tester-session'), '');
+  });
+
+  test('production keys never send a stored tester session', () async {
+    api.environment = 'production';
+    api.testerToken = 'session-1';
+    await storage.write('seaproof.tester-session', 'session-1');
+    final controller = controllerFor(const SeaproofConfig(apiKey: 'sp_live_key_123456789'));
+    await controller.start();
+    expect(controller.tester, isNull);
+    expect(api.requests.where((r) => r.headers.containsKey('X-Seaproof-Tester')), isEmpty);
+    expect(api.requests.where((r) => r.url.path.startsWith('/api/v1/sdk/testers')), isEmpty);
+  });
+
+  test('an ended tester session is forgotten', () async {
+    await storage.write('seaproof.tester-session', 'expired');
+    final controller = controllerFor(const SeaproofConfig(apiKey: 'sp_test_key_123456789'));
+    await controller.start();
+    expect(controller.tester, isNull);
+    expect(await storage.read('seaproof.tester-session'), '');
   });
 
   testWidgets('a report that fails to save stays in the composer', (tester) async {
@@ -876,6 +990,19 @@ void main() {
     expect(scheme.onPrimary, const Color(0xFF111111), reason: 'dark text on a light colour');
     expect(find.byKey(const ValueKey('seaproof-logo')), findsOneWidget);
     expect(api.requests.map((r) => r.url.toString()), contains('https://api.test/api/v1/sdk/branding/logo?v=abc123'));
+    expect(find.byKey(const ValueKey('seaproof-powered-by')), findsNothing, reason: 'the plan removes it');
+  });
+
+  testWidgets('the panel shows Powered by Seaproof when the plan keeps it', (tester) async {
+    api.showPoweredBy = true;
+    final controller = controllerFor(const SeaproofConfig(apiKey: 'sp_test_key_123456789', mode: SeaproofMode.tester));
+    await tester.runAsync(controller.start);
+    await tester.pumpWidget(app(controller));
+    controller.show();
+    await settle(tester);
+
+    expect(find.byKey(const ValueKey('seaproof-powered-by')), findsOneWidget);
+    expect(find.text('Powered by seaproof', findRichText: true), findsOneWidget);
   });
 
   testWidgets("the app's own theme wins over the admin's colour", (tester) async {
@@ -922,6 +1049,8 @@ void main() {
     await settle(tester);
 
     await tester.enterText(find.byKey(const ValueKey('seaproof-description')), 'The menu flickers');
+    await tester.tap(find.byKey(const ValueKey('seaproof-plus')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('seaproof-record')));
     await tester.pump();
     for (var i = 0; i < 4; i++) {
@@ -951,7 +1080,287 @@ void main() {
     controller.show();
     await settle(tester);
 
+    await tester.tap(find.byKey(const ValueKey('seaproof-plus')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('seaproof-point')), findsOneWidget, reason: 'pointing is always offered');
     expect(find.byKey(const ValueKey('seaproof-record')), findsNothing);
+  });
+
+  group('pointing at the app', () {
+    var paid = 0;
+    Widget shop(SeaproofController controller) => app(
+      controller,
+      // Top left, clear of the conversation, which floats at the bottom right.
+      home: Align(
+        alignment: const Alignment(-0.6, -0.4),
+        child: ElevatedButton(key: const ValueKey('pay'), onPressed: () => paid++, child: const Text('Pay 349 kr')),
+      ),
+    );
+
+    setUp(() => paid = 0);
+
+    Future<void> pointAtPay(WidgetTester tester) async {
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('seaproof-pointing')), findsOneWidget);
+      await tester.tapAt(tester.getCenter(find.byKey(const ValueKey('pay'))));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('the app is paused while the conversation is open', (tester) async {
+      final controller = controllerFor(
+        const SeaproofConfig(apiKey: 'sp_test_key_123456789', mode: SeaproofMode.tester),
+      );
+      await tester.pumpWidget(shop(controller));
+      controller.show();
+      await settle(tester);
+
+      await tester.tapAt(tester.getCenter(find.byKey(const ValueKey('pay'))));
+      await tester.pump();
+      expect(paid, 0, reason: 'the veil catches the tap');
+      expect(find.byKey(const ValueKey('seaproof-description')), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Close'));
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('pay')));
+      expect(paid, 1);
+    });
+
+    testWidgets('a pin names the element, takes a note, and goes with the first message', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final controller = controllerFor(
+        const SeaproofConfig(apiKey: 'sp_test_key_123456789', mode: SeaproofMode.tester),
+      );
+      await tester.pumpWidget(shop(controller));
+      controller.show();
+      await settle(tester);
+
+      await tester.tap(find.byKey(const ValueKey('seaproof-plus')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('seaproof-point')));
+      await pointAtPay(tester);
+      expect(paid, 0, reason: 'pointing never presses the app');
+
+      await tester.enterText(find.byKey(const ValueKey('seaproof-note')), 'Charges me twice');
+      await tester.tap(find.byKey(const ValueKey('seaproof-save-note')));
+      await settle(tester);
+      expect(find.text('Got it: Button "Pay 349 kr". Send it as it is, or tell us more first.'), findsOneWidget);
+      expect(find.byKey(const ValueKey('seaproof-pending-pins')), findsOneWidget);
+      expect(find.text('Screenshot, marked up'), findsOneWidget, reason: 'the pin is drawn into the screenshot');
+
+      // The note alone can be the whole report.
+      await tester.tap(find.byKey(const ValueKey('seaproof-send')));
+      await settle(tester);
+      expect(api.submissions.single['description'], 'Charges me twice');
+      final files = (api.submissions.single['attachments']! as List).cast<Map<String, Object?>>();
+      expect(files.map((a) => a['fileName']), contains('screenshot-marked.png'));
+      expect(api.messages, ['Pin 1: Button "Pay 349 kr": "Charges me twice"']);
+      semantics.dispose();
+    });
+
+    testWidgets('after a problem is saved, Show where adds the pin and the marked screenshot', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final controller = controllerFor(
+        const SeaproofConfig(apiKey: 'sp_test_key_123456789', mode: SeaproofMode.tester),
+      );
+      await tester.pumpWidget(shop(controller));
+      controller.show();
+      await settle(tester);
+      await tester.enterText(find.byKey(const ValueKey('seaproof-description')), 'Paying does nothing');
+      await tester.tap(find.byKey(const ValueKey('seaproof-send')));
+      await settle(tester);
+
+      await tester.tap(find.byKey(const ValueKey('seaproof-quick-point')));
+      await pointAtPay(tester);
+      await tester.tap(find.byKey(const ValueKey('seaproof-skip-note')));
+      await settle(tester);
+
+      expect(find.text('Pinned to #7: Button "Pay 349 kr". Anything to add about it?'), findsOneWidget);
+      expect(api.messages, ['Pin 1: Button "Pay 349 kr"']);
+      expect(
+        (api.addedAttachments.single['attachments']! as List).cast<Map<String, Object?>>().single['fileName'],
+        'screenshot-marked.png',
+      );
+      expect(find.byKey(const ValueKey('seaproof-quick-pointAgain')), findsOneWidget);
+      semantics.dispose();
+    });
+
+    testWidgets('a masked element is pinned without its name', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final controller = controllerFor(
+        const SeaproofConfig(apiKey: 'sp_test_key_123456789', mode: SeaproofMode.tester),
+      );
+      await tester.pumpWidget(
+        app(
+          controller,
+          home: Align(
+            alignment: const Alignment(-0.6, -0.4),
+            child: SeaproofMask(
+              child: ElevatedButton(key: const ValueKey('pay'), onPressed: () {}, child: const Text('Card 4242')),
+            ),
+          ),
+        ),
+      );
+      controller.show();
+      await settle(tester);
+      await tester.enterText(find.byKey(const ValueKey('seaproof-description')), 'Wrong card');
+      await tester.tap(find.byKey(const ValueKey('seaproof-send')));
+      await settle(tester);
+
+      await tester.tap(find.byKey(const ValueKey('seaproof-quick-point')));
+      await pointAtPay(tester);
+      await tester.tap(find.byKey(const ValueKey('seaproof-skip-note')));
+      await settle(tester);
+      expect(api.messages, ['Pin 1: Button']);
+      semantics.dispose();
+    });
+
+    testWidgets('Esc leaves pointing without closing, and the conversation can be moved', (tester) async {
+      final controller = controllerFor(
+        const SeaproofConfig(apiKey: 'sp_test_key_123456789', mode: SeaproofMode.tester),
+      );
+      await tester.pumpWidget(shop(controller));
+      controller.show();
+      await settle(tester);
+
+      await tester.tap(find.byKey(const ValueKey('seaproof-plus')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('seaproof-point')));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('seaproof-pointing')), findsNothing);
+      expect(find.byKey(const ValueKey('seaproof-description')), findsOneWidget);
+
+      final composer = find.byKey(const ValueKey('seaproof-composer'));
+      final before = tester.getTopLeft(composer);
+      await tester.drag(find.byKey(const ValueKey('seaproof-move-chat')), const Offset(-200, -100));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(composer), before + const Offset(-200, -100));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.byKey(const ValueKey('seaproof-description')), findsNothing, reason: 'Esc then closes');
+    });
+  });
+
+  group('scrolling and other screens', () {
+    var tapped = 0;
+    late ScrollController scroll;
+
+    /// A long list at the left, clear of the conversation, which floats at the bottom right.
+    Widget list(SeaproofController controller) => app(
+      controller,
+      home: Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: 300,
+          child: ListView(
+            controller: scroll,
+            children: [
+              for (var i = 0; i < 40; i++)
+                ListTile(key: ValueKey('row-$i'), title: Text('Row $i'), onTap: () => tapped++),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    setUp(() {
+      tapped = 0;
+      scroll = ScrollController();
+    });
+
+    tearDown(() => scroll.dispose());
+
+    Future<SeaproofController> openOver(WidgetTester tester) async {
+      final controller = controllerFor(
+        const SeaproofConfig(apiKey: 'sp_test_key_123456789', mode: SeaproofMode.tester),
+      );
+      await tester.pumpWidget(list(controller));
+      controller.show();
+      await settle(tester);
+      return controller;
+    }
+
+    Future<void> pinRowAt(WidgetTester tester, Offset at) async {
+      await tester.tap(find.byKey(const ValueKey('seaproof-plus')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('seaproof-point')));
+      await tester.pumpAndSettle();
+      await tester.tapAt(at);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('seaproof-skip-note')));
+      await settle(tester);
+    }
+
+    testWidgets('the app scrolls under the veil, but taps still do not reach it', (tester) async {
+      await openOver(tester);
+
+      await tester.tapAt(const Offset(100, 100));
+      await tester.pump();
+      expect(tapped, 0);
+
+      await tester.dragFrom(const Offset(100, 400), const Offset(0, -200));
+      await tester.pumpAndSettle();
+      expect(scroll.offset, greaterThan(100), reason: 'a touch drag scrolls the list');
+      expect(tapped, 0);
+
+      final before = scroll.offset;
+      final mouse = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(mouse.hover(const Offset(100, 300)));
+      await tester.sendEventToBinding(mouse.scroll(const Offset(0, 120)));
+      await tester.pumpAndSettle();
+      expect(scroll.offset, greaterThan(before), reason: 'the wheel scrolls the list');
+      expect(find.byKey(const ValueKey('seaproof-description')), findsOneWidget);
+    });
+
+    testWidgets('each screen pointed at gets its own marked screenshot', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await openOver(tester);
+      await pinRowAt(tester, const Offset(100, 140));
+      expect(find.text('Screenshot, marked up'), findsOneWidget);
+
+      // While pointing, a drag scrolls the list and places no pin; then the app shows another screen.
+      await tester.tap(find.byKey(const ValueKey('seaproof-plus')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('seaproof-point')));
+      await tester.pumpAndSettle();
+      await tester.dragFrom(const Offset(100, 400), const Offset(0, -300));
+      await tester.pumpAndSettle();
+      expect(scroll.offset, greaterThan(200));
+      expect(find.byKey(const ValueKey('seaproof-pointing')), findsOneWidget, reason: 'still pointing');
+      await tester.tapAt(const Offset(100, 140));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('seaproof-skip-note')));
+      await settle(tester);
+
+      await tester.enterText(find.byKey(const ValueKey('seaproof-description')), 'Rows are wrong on both screens');
+      await tester.tap(find.byKey(const ValueKey('seaproof-send')));
+      await settle(tester);
+      final files = (api.submissions.single['attachments']! as List).cast<Map<String, Object?>>();
+      expect(files.map((a) => a['fileName']), ['screenshot-marked-1.png', 'screenshot-marked-2.png']);
+      expect(api.messages.single.split('\n'), hasLength(2));
+      expect(tapped, 0);
+      semantics.dispose();
+    });
+
+    testWidgets('the conversation waits while the user goes to another screen', (tester) async {
+      await openOver(tester);
+      await tester.tap(find.byKey(const ValueKey('seaproof-plus')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('seaproof-another-screen')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('seaproof-away')), findsOneWidget);
+      expect(find.byKey(const ValueKey('seaproof-description')), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('row-2')));
+      expect(tapped, 1, reason: 'the app is live while away');
+
+      await tester.tap(find.byKey(const ValueKey('seaproof-point-here')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('seaproof-away')), findsNothing);
+      expect(find.byKey(const ValueKey('seaproof-pointing')), findsOneWidget);
+    });
   });
 
   testWidgets('masked widgets are black in the screenshot', (tester) async {

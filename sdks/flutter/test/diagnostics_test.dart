@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:seaproof/seaproof.dart';
 import 'package:seaproof/src/diagnostics.dart';
+import 'package:seaproof/src/error_reporter.dart';
 
 import 'fake_api.dart';
 
@@ -20,6 +21,7 @@ void main() {
     client: SeaproofClient(apiKey: config.apiKey, endpoint: Uri.parse('https://api.test'), httpClient: api.client),
     appVersion: () async => '1.0.0',
     deviceModel: () async => 'Google Pixel 8',
+    storage: MemorySeaproofStorage(),
   );
 
   List<Map<String, Object?>> lines(Diagnostics d) => [
@@ -123,26 +125,83 @@ void main() {
     }
   });
 
-  test('crash reports are sent once per error, at most three per session', () async {
+  test('uncaught errors go to the Errors page with breadcrumbs and the session id', () async {
     controller.dispose();
-    controller = create(const SeaproofConfig(apiKey: 'sp_test_key_123456789', reportCrashes: true));
+    controller = create(const SeaproofConfig(apiKey: 'sp_test_key_123456789'));
     controller.log('tapped pay');
 
-    for (final message in ['a', 'a', 'b', 'c', 'd']) {
-      controller.recordError(StateError(message), StackTrace.current);
-    }
+    // The environment is not known yet: the error waits, then a test key sends it.
+    controller.recordError(StateError('cart is empty'), StackTrace.current, context: 'while building CartPage');
+    await pumpEventQueue();
+    expect(api.errorEvents, isEmpty);
+    await controller.start();
+    await controller.captureException(const FormatException('bad price'), null, fingerprint: 'price-format');
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
     await pumpEventQueue();
 
-    final reports = api.submissions;
-    expect(reports, hasLength(3));
-    expect(reports.first['title'], 'Crash: Bad state: a');
-    expect(reports.first['type'], 'bug');
-    expect((reports.first['context']! as Map)['custom'], containsPair('seaproof.source', 'crash'));
-    expect((reports.first['context']! as Map)['device'], 'Google Pixel 8');
-    expect(
-      (reports.first['attachments']! as List).single,
-      containsPair('contentType', 'application/x-ndjson'),
-      reason: 'crash reports carry the diagnostics even in production mode',
+    final events = api.errorEvents;
+    expect(events, hasLength(2));
+    expect(events.first, containsPair('type', 'StateError'));
+    expect(events.first, containsPair('message', 'Bad state: cart is empty'));
+    expect(events.first, containsPair('handled', false));
+    expect(events.first, containsPair('sessionId', controller.sessionId));
+    expect((events.first['context']! as Map)['device'], 'Google Pixel 8');
+    expect((events.first['breadcrumbs']! as List).map((b) => (b as Map)['message']), ['tapped pay']);
+    expect(events.last, containsPair('handled', true));
+    expect(events.last, containsPair('fingerprint', 'price-format'));
+    expect(api.submissions, isEmpty, reason: 'errors no longer become inbox reports');
+    expect(api.requests.lastWhere((r) => r.url.path == '/api/v1/sdk/errors').headers['X-Seaproof-Reporter'], isNotNull);
+
+    await controller.submit(const FeedbackDraft(type: FeedbackType.bug, description: 'Pay does nothing'));
+    expect((api.submissions.single['context']! as Map)['sessionId'], controller.sessionId);
+  });
+
+  test('production keys keep errors unless reportErrors is on', () async {
+    api.environment = 'production';
+    controller.dispose();
+    controller = create(const SeaproofConfig(apiKey: 'sp_test_key_123456789'));
+    await controller.start();
+    controller.recordError(StateError('quiet'), StackTrace.current);
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    expect(api.errorEvents, isEmpty);
+
+    controller.dispose();
+    controller = create(const SeaproofConfig(apiKey: 'sp_test_key_123456789', reportErrors: true));
+    controller.recordError(StateError('loud'), StackTrace.current);
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    await pumpEventQueue();
+    expect(api.errorEvents.map((e) => e['message']), ['Bad state: loud']);
+  });
+
+  test('the error reporter batches, caps a repeated problem and retries a failed batch', () async {
+    final batches = <int>[];
+    var failNext = true;
+    final reporter = ErrorReporter(
+      enabled: () => true,
+      delay: Duration.zero,
+      send: (events) async {
+        if (failNext) {
+          failNext = false;
+          throw const SeaproofException('network.unavailable', 'offline');
+        }
+
+        batches.add(events.length);
+      },
     );
+    for (var i = 0; i < 25; i++) {
+      reporter.add({'type': 'StateError', 'message': 'e$i'});
+    }
+
+    for (var i = 0; i < 15; i++) {
+      reporter.add({'type': 'StateError', 'message': 'same'});
+    }
+
+    await pumpEventQueue();
+    expect(reporter.size, 35, reason: 'the failed batch waits for a retry');
+    await reporter.flush();
+    await pumpEventQueue();
+    await reporter.flush();
+    expect(batches, [ErrorReporter.maxBatch, 15]);
+    reporter.dispose();
   });
 }

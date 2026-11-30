@@ -7,6 +7,7 @@ export 'src/config.dart' show SeaproofConfig, SeaproofMode, SeaproofTrigger;
 export 'src/controller.dart' show Seaproof, SeaproofController, SeaproofNavigatorObserver, ShowRequest;
 export 'src/diagnostics.dart' show DiagnosticEntry, DiagnosticKind, Diagnostics;
 export 'src/models.dart';
+export 'src/pointing.dart' show PinRole;
 export 'src/network.dart' show SeaproofHttpClient;
 export 'src/screen_recorder.dart' show SeaproofRecording;
 export 'src/storage.dart' show MemorySeaproofStorage, PreferencesSeaproofStorage, SeaproofStorage;

@@ -53,7 +53,8 @@ final class SeaproofConfig {
     this.includeDiagnostics,
     this.captureConsole = true,
     this.captureErrors = true,
-    this.reportCrashes = false,
+    this.reportErrors,
+    @Deprecated('Use reportErrors. Errors now go to the Errors page instead of the inbox.') this.reportCrashes = false,
     this.showOwnFeedback = true,
     this.showIdeas = true,
     this.storage,
@@ -108,8 +109,14 @@ final class SeaproofConfig {
   /// Record uncaught Flutter and platform errors. The app's own handlers still run.
   final bool captureErrors;
 
-  /// Send a bug report on its own when an uncaught error happens, with the diagnostics.
-  /// At most three per app session, and each distinct error once.
+  /// Send uncaught errors and [SeaproofController.captureException] calls to the Errors page,
+  /// grouped by problem and linked to reports from the same app session. When null, keys in a
+  /// test-mode environment send them and production keys do not; until the environment is
+  /// known, errors wait.
+  final bool? reportErrors;
+
+  /// Older switch for automatic crash reports; `true` now turns on [reportErrors].
+  @Deprecated('Use reportErrors. Errors now go to the Errors page instead of the inbox.')
   final bool reportCrashes;
 
   /// Show a "Your feedback" tab in the panel, where users read the team's replies to what they

@@ -9,6 +9,7 @@ import 'client.dart';
 import 'config.dart';
 import 'device.dart';
 import 'diagnostics.dart';
+import 'error_reporter.dart';
 import 'models.dart';
 import 'network.dart';
 import 'platform_info.dart';
@@ -45,7 +46,15 @@ class SeaproofController extends ChangeNotifier {
   }) : client = client ?? SeaproofClient(apiKey: config.apiKey, endpoint: config.endpoint),
        _appVersion = appVersion ?? _platformAppVersion,
        _deviceModel = deviceModel ?? platformDeviceModel,
-       _identity = ReporterIdentity(storage ?? config.storage ?? PreferencesSeaproofStorage());
+       _storage = storage ?? config.storage ?? PreferencesSeaproofStorage() {
+    _identity = ReporterIdentity(_storage);
+    _errors = ErrorReporter(
+      send: (events) async => this.client.sendErrors(events, reporterKey: await _reporterKey()),
+      enabled: _errorsEnabled,
+    );
+  }
+
+  static const _testerSessionName = 'seaproof.tester-session';
 
   /// The settings.
   final SeaproofConfig config;
@@ -58,9 +67,15 @@ class SeaproofController extends ChangeNotifier {
 
   final Future<String?> Function() _appVersion;
   final Future<String?> Function() _deviceModel;
-  final ReporterIdentity _identity;
+  final SeaproofStorage _storage;
+  late final ReporterIdentity _identity;
+  SeaproofTester? _tester;
   final ValueNotifier<int> _unreadReplies = ValueNotifier(0);
-  final Set<String> _reportedCrashes = {};
+  late final ErrorReporter _errors;
+
+  /// Made when the controller is created and sent with every report and error, so the Errors
+  /// page links a report to the errors that happened around it.
+  final String sessionId = newConversationId();
   DebugPrintCallback? _previousDebugPrint;
   FlutterExceptionHandler? _previousFlutterError;
   bool Function(Object, StackTrace)? _previousPlatformError;
@@ -91,6 +106,10 @@ class SeaproofController extends ChangeNotifier {
     final onPrimary = color.computeLuminance() > 0.4 ? const Color(0xFF111111) : const Color(0xFFFFFFFF);
     return SeaproofTheme(primaryColor: color, onPrimaryColor: onPrimary);
   }
+
+  /// Whether the panel shows "Powered by Seaproof": the plan decides, on the server. False until
+  /// the project is known, so a plan without it never sees it flash.
+  bool get showPoweredBy => _project?.showPoweredBy ?? false;
 
   /// The mode of the API key's environment, once known.
   SeaproofEnvironmentMode? get environmentMode => _project?.mode;
@@ -132,6 +151,22 @@ class SeaproofController extends ChangeNotifier {
   /// Whether the diagnostics are attached to reports.
   bool get includeDiagnostics => config.includeDiagnostics ?? isTesterMode;
 
+  /// Whether errors go to the Errors page: as configured, else in tester mode; null until the
+  /// environment is known.
+  bool? _errorsEnabled() {
+    // ignore: deprecated_member_use_from_same_package, the old switch still turns errors on.
+    final chosen = config.reportErrors ?? (config.reportCrashes ? true : null);
+    if (chosen != null) {
+      return chosen;
+    }
+
+    return switch (config.mode) {
+      SeaproofMode.tester => true,
+      SeaproofMode.production => false,
+      SeaproofMode.auto => environmentMode == null ? null : environmentMode == SeaproofEnvironmentMode.test,
+    };
+  }
+
   /// How many of the user's items have a reply they have not opened, as of the last
   /// [myFeedback] or [checkReplies]. Use it for a badge on your own feedback button.
   ValueListenable<int> get unreadReplies => _unreadReplies;
@@ -145,6 +180,7 @@ class SeaproofController extends ChangeNotifier {
     try {
       _project = await client.whoAmI();
       if (!_disposed) {
+        _errors.decided();
         notifyListeners();
       }
     } on SeaproofException catch (e) {
@@ -152,7 +188,79 @@ class SeaproofController extends ChangeNotifier {
       return;
     }
 
+    await _resumeTester();
     await _fetchLogo();
+  }
+
+  /// The person signed in as a tester (test environments only), or null.
+  SeaproofTester? get tester => _tester;
+
+  /// Tester sign-in is offered: the key is for a test environment.
+  bool get offersTesterSignIn => _project?.mode == SeaproofEnvironmentMode.test;
+
+  /// Sends a sign-in code to [email]. See [SeaproofClient.requestTesterCode].
+  Future<void> requestTesterCode(String email) => client.requestTesterCode(email.trim());
+
+  /// Signs a tester in with the e-mailed [code]; the session is kept on this device for 30 days.
+  Future<SeaproofTester> signInTester(String email, String code) async {
+    final session = await client.signInTester(email.trim(), code.trim());
+    await _storage.write(_testerSessionName, session.token);
+    client.testerToken = session.token;
+    _tester = session.tester;
+    if (!_disposed) notifyListeners();
+    return session.tester;
+  }
+
+  /// Ends the tester session on this device.
+  Future<void> signOutTester() async {
+    try {
+      if (client.testerToken != null) await client.signOutTester();
+    } on SeaproofException catch (e) {
+      debugPrint('Seaproof: signing the tester out failed ($e).');
+    } finally {
+      client.testerToken = null;
+      _tester = null;
+      await _writeTesterSession('');
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Picks up a stored tester session. Production keys never send it.
+  Future<void> _resumeTester() async {
+    if (!offersTesterSignIn) {
+      client.testerToken = null;
+      return;
+    }
+
+    final String? token;
+    try {
+      token = await _storage.read(_testerSessionName);
+    } on Object catch (e) {
+      debugPrint('Seaproof: the tester session could not be read ($e).');
+      return;
+    }
+
+    if (token == null || token.isEmpty) return;
+    client.testerToken = token;
+    try {
+      _tester = await client.tester();
+    } on SeaproofException catch (e) {
+      _tester = null;
+      if (e.statusCode == 401) {
+        client.testerToken = null;
+        await _writeTesterSession('');
+      }
+    }
+
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _writeTesterSession(String value) async {
+    try {
+      await _storage.write(_testerSessionName, value);
+    } on Object catch (e) {
+      debugPrint('Seaproof: the tester session could not be stored ($e).');
+    }
   }
 
   Future<void> _fetchLogo() async {
@@ -214,13 +322,58 @@ class SeaproofController extends ChangeNotifier {
     diagnostics.add(DiagnosticKind.network, message, data);
   }
 
-  /// Records an uncaught error, and reports it when [SeaproofConfig.reportCrashes] is on.
+  /// Records an uncaught error in the diagnostics, and sends it to the Errors page when
+  /// [SeaproofConfig.reportErrors] allows it.
   void recordError(Object error, StackTrace? stack, {String? context}) {
     final message = '${context == null ? '' : '$context: '}$error';
     diagnostics.add(DiagnosticKind.error, message, {if (stack != null) 'stack': stack.toString()});
-    if (config.reportCrashes && _reportedCrashes.length < 3 && _reportedCrashes.add(error.toString())) {
-      unawaited(_reportCrash(message, stack));
+    unawaited(_captureError(error, stack, handled: false, breadcrumbsBefore: message));
+  }
+
+  /// Sends an error the app caught to the Errors page. Follows [SeaproofConfig.reportErrors]:
+  /// by default only from keys in a test-mode environment.
+  ///
+  /// [fingerprint] is your own key for which errors are the same problem, instead of grouping
+  /// by the stack. [custom] is extra metadata for this error.
+  Future<void> captureException(Object error, StackTrace? stack, {String? fingerprint, Map<String, String>? custom}) =>
+      _captureError(error, stack ?? StackTrace.current, handled: true, fingerprint: fingerprint, custom: custom);
+
+  Future<void> _captureError(
+    Object error,
+    StackTrace? stack, {
+    required bool handled,
+    String? fingerprint,
+    Map<String, String>? custom,
+    String? breadcrumbsBefore,
+  }) async {
+    if (_disposed || _errorsEnabled() == false) {
+      return;
     }
+
+    // Taken now: the context is read asynchronously and more may be recorded meanwhile.
+    final occurredAt = DateTime.now().toUtc();
+    final message = error.toString();
+    final breadcrumbs = breadcrumbsFrom(diagnostics.entries, breadcrumbsBefore ?? message);
+    final context = await buildContext();
+    if (_disposed) {
+      return;
+    }
+
+    _errors.add({
+      'id': newConversationId(),
+      'occurredAt': occurredAt.toIso8601String(),
+      'type': error.runtimeType.toString(),
+      'message': message,
+      'stack': ?stack?.toString(),
+      'handled': handled,
+      'sessionId': sessionId,
+      'fingerprint': ?fingerprint,
+      'context': {
+        ...context.toJson()..remove('sessionId'),
+        'custom': {...context.custom, ...?custom},
+      },
+      'breadcrumbs': breadcrumbs,
+    });
   }
 
   /// Starts recording console output and uncaught errors, as configured. [Seaproof.init]
@@ -305,24 +458,6 @@ class SeaproofController extends ChangeNotifier {
     if (config.captureErrors) {
       FlutterError.onError = _previousFlutterError;
       ui.PlatformDispatcher.instance.onError = _previousPlatformError;
-    }
-  }
-
-  Future<void> _reportCrash(String message, StackTrace? stack) async {
-    final firstLine = message.split('\n').first;
-    try {
-      final result = await submit(
-        FeedbackDraft(
-          type: FeedbackType.bug,
-          title: 'Crash: ${firstLine.length <= 180 ? firstLine : '${firstLine.substring(0, 177)}...'}',
-          description: [message, if (stack != null) stack.toString()].join('\n\n'),
-          user: _user,
-        ),
-        automatic: true,
-      );
-      debugPrint('Seaproof: reported the crash as #${result.number}.');
-    } on SeaproofException catch (e) {
-      debugPrint('Seaproof: could not report the crash ($e).');
     }
   }
 
@@ -479,6 +614,7 @@ class SeaproofController extends ChangeNotifier {
         mayContact: draft.mayContact,
         attachments: attachments,
         linkedTo: draft.linkedTo,
+        doItNow: !automatic && draft.doItNow && (_tester?.canFastTrackType(draft.type) ?? false),
       ),
       automatic
           ? FeedbackContext(
@@ -491,6 +627,7 @@ class SeaproofController extends ChangeNotifier {
               sdkVersion: context.sdkVersion,
               commit: context.commit,
               custom: {...context.custom, 'seaproof.source': 'crash'},
+              sessionId: context.sessionId,
             )
           : context,
       reporterKey: reporterKey,
@@ -508,6 +645,7 @@ class SeaproofController extends ChangeNotifier {
     sdkVersion: seaproofSdkVersion,
     commit: config.commit ?? (_buildCommit.isEmpty ? null : _buildCommit),
     custom: config.custom,
+    sessionId: sessionId,
   );
 
   static const _buildCommit = String.fromEnvironment('SEAPROOF_COMMIT');
@@ -515,6 +653,7 @@ class SeaproofController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _errors.dispose();
     uninstallCapture();
     unawaited(_requests.close());
     _unreadReplies.dispose();
@@ -621,6 +760,10 @@ abstract final class Seaproof {
 
   /// See [SeaproofController.log].
   static void log(String message) => instance.log(message);
+
+  /// See [SeaproofController.captureException].
+  static Future<void> captureException(Object error, StackTrace? stack, {String? fingerprint, Map<String, String>? custom}) =>
+      instance.captureException(error, stack, fingerprint: fingerprint, custom: custom);
 
   /// See [SeaproofController.unreadReplies].
   static ValueListenable<int> get unreadReplies => instance.unreadReplies;

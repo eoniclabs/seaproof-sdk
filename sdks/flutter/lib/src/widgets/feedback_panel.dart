@@ -1,13 +1,19 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../client.dart';
 import '../controller.dart';
 import '../design.dart';
 import '../models.dart';
+import '../pointing.dart';
 import '../screen_recorder.dart';
 import '../strings.dart';
 import '../theme.dart';
@@ -16,6 +22,8 @@ import 'assist_views.dart';
 import 'chat.dart';
 import 'ios_composer.dart';
 import 'reporter_views.dart';
+import 'scroll_through.dart';
+import 'tester_sign_in.dart';
 
 /// The feedback form. Full screen on phones, a centred card on wider screens.
 class FeedbackPanel extends StatefulWidget {
@@ -31,6 +39,12 @@ class FeedbackPanel extends StatefulWidget {
     this.recording,
     this.onRecord,
     this.onRemoveRecording,
+    this.maskRects,
+    this.hitTestApp,
+    this.appScrolls,
+    this.capture,
+    this.onAway,
+    this.link,
   });
 
   /// The SDK state.
@@ -60,6 +74,24 @@ class FeedbackPanel extends StatefulWidget {
   /// Removes [recording].
   final VoidCallback? onRemoveRecording;
 
+  /// The masked areas, in the panel's coordinates: pins there get no name.
+  final List<Rect> Function()? maskRects;
+
+  /// Hit tests the app under the panel, so it can scroll through the veil. Null keeps it still.
+  final AppHitTest? hitTestApp;
+
+  /// Counts the app's scrolls: when it changes, the screenshot no longer shows what the user sees.
+  final ValueListenable<int>? appScrolls;
+
+  /// Takes a new screenshot of the app, as PNG.
+  final Future<Uint8List?> Function()? capture;
+
+  /// Sets the panel aside so the user can go to another screen of the app. Null when not offered.
+  final VoidCallback? onAway;
+
+  /// How the host brings the panel back from another screen.
+  final FeedbackPanelLink? link;
+
   /// Width from which the panel is a card instead of full screen.
   static const double wideBreakpoint = 600;
 
@@ -73,9 +105,20 @@ class FeedbackPanel extends StatefulWidget {
   State<FeedbackPanel> createState() => _FeedbackPanelState();
 }
 
+/// How the host tells the panel the user came back from another screen of the app.
+class FeedbackPanelLink {
+  void Function(bool point)? _cameBack;
+
+  /// The user is back; with [point] they want to point at the screen right away.
+  void cameBack({required bool point}) => _cameBack?.call(point);
+}
+
+/// The screenshot a screen's pins are drawn on, and how many pins it already shows.
+typedef _Base = ({Uint8List png, int drawn, int screen});
+
 enum _Tab { send, ownFeedback, ideas }
 
-enum _Quick { mark, record, done }
+enum _Quick { point, pointAgain, record, done }
 
 /// One line in the conversation.
 sealed class _Line {
@@ -93,6 +136,14 @@ final class _YourText extends _Line {
   const _YourText(this.text);
 
   final String text;
+}
+
+final class _YourPin extends _Line {
+  const _YourPin(this.number, this.label, this.note);
+
+  final int number;
+  final String label;
+  final String? note;
 }
 
 final class _YourImage extends _Line {
@@ -116,6 +167,8 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
   late FeedbackType _type;
   late bool _mayContact;
   bool _showEmail = false;
+  bool _signingIn = false;
+  bool _doItNow = false;
   bool _emailEdited = false;
 
   /// The screen as it was when the panel opened. Kept to mark it up later in the conversation.
@@ -145,6 +198,45 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
   final Set<String> _voted = {};
   List<({String text, String? receipt})> _questions = const [];
 
+  // Pointing (ADR 0039): pins on the paused app, drawn into the screenshot.
+  bool _pointing = false;
+  String _pointingHint = '';
+  PointedElement? _hover;
+  List<Pin> _pins = const [];
+  int? _noting;
+  SemanticsHandle? _semantics;
+
+  /// The image the pins are drawn on, and how many pins it already shows.
+  _Base? _pinBase;
+
+  /// The screen the user points at. A new one starts when the app scrolls or the user goes to
+  /// another screen; then the next pin gets a screenshot of its own, and earlier pins are hidden.
+  int _screen = 0;
+  bool _screenChanged = false;
+  final Map<int, int> _pinScreens = {};
+
+  /// The screenshot of a new screen while it is taken.
+  ({int screen, Future<_Base?> base})? _baseLoading;
+
+  /// The screen the pending screenshot shows, and marked screenshots of earlier screens, which go
+  /// with the first message.
+  int _shotScreen = 0;
+  List<Uint8List> _earlierShots = const [];
+
+  /// The user is using the app to get to another screen, with the conversation set aside.
+  bool _away = false;
+
+  /// Where the user dragged the conversation.
+  Offset _chatOffset = Offset.zero;
+
+  /// The side the conversation had when it was first moved; it then stays there. Null until moved.
+  bool? _movedOnLeft;
+  bool _chatHovered = false;
+  final GlobalKey _floatKey = GlobalKey();
+
+  /// Testers see the longer pointing guide once per app run.
+  static bool _guideShown = false;
+
   /// All Assist help for this report is one conversation against the plan's quota.
   final String _conversationId = newConversationId();
   Timer? _suggestTimer;
@@ -162,6 +254,17 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
 
   SeaproofController get _controller => widget.controller;
   SeaproofStrings get _strings => widget.strings;
+
+  /// A signed-in tester whose group may use the fast track for this type can ask for it; never for questions.
+  bool get _offerDoItNow => _controller.isTesterMode && (_controller.tester?.canFastTrackType(_type) ?? false);
+
+  Future<void> _signOutTester() async {
+    await _controller.signOutTester();
+    if (mounted) {
+      setState(() => _doItNow = false);
+    }
+  }
+
   String get _reporterEmail => (_emailEdited ? _email.text : _controller.user?.email ?? '').trim();
 
   @override
@@ -179,11 +282,43 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
     unawaited(_loadTabs());
     unawaited(_loadAssist());
     _description.addListener(_onDescriptionChanged);
+    HardwareKeyboard.instance.addHandler(_onKey);
+    widget.appScrolls?.addListener(_onAppScroll);
+    widget.link?._cameBack = _cameBack;
+  }
+
+  void _onAppScroll() {
+    if (!_screenChanged && mounted) {
+      setState(() => _screenChanged = true);
+    }
+  }
+
+  /// Esc steps back one level: out of the note, out of pointing, then closes.
+  bool _onKey(KeyEvent event) {
+    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape || _annotating || _away) {
+      return false;
+    }
+    if (_noting != null) {
+      unawaited(_finishPin(null, null));
+    } else if (_pointing) {
+      _stopPointing();
+    } else {
+      widget.onClose();
+    }
+    return true;
   }
 
   @override
   void didUpdateWidget(FeedbackPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.appScrolls != widget.appScrolls) {
+      oldWidget.appScrolls?.removeListener(_onAppScroll);
+      widget.appScrolls?.addListener(_onAppScroll);
+    }
+    if (oldWidget.link != widget.link) {
+      oldWidget.link?._cameBack = null;
+      widget.link?._cameBack = _cameBack;
+    }
     // A recording made after the report was saved goes straight to it.
     if (_sendRecording case final recording? when oldWidget.recording == null && _saved != null) {
       widget.onRemoveRecording?.call();
@@ -295,6 +430,10 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    widget.appScrolls?.removeListener(_onAppScroll);
+    widget.link?._cameBack = null;
+    _semantics?.dispose();
     _closeTimer?.cancel();
     _suggestTimer?.cancel();
     _description.dispose();
@@ -322,14 +461,30 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
 
   String get _shotLabel => _pendingMarked ? _strings.screenshotMarked : _strings.screenshotLabel;
 
-  List<_Quick> get _showOptions => [if (_screenshot != null) _Quick.mark, if (widget.onRecord != null) _Quick.record];
+  /// "Show where" is offered for problems and opinions; pointing works without a screenshot too.
+  List<_Quick> get _showOptions => [_Quick.point, if (widget.onRecord != null) _Quick.record];
 
-  static FeedbackAttachment _shotAttachment(Uint8List png, {bool marked = false}) => FeedbackAttachment(
-    kind: AttachmentKind.screenshot,
-    fileName: marked ? 'screenshot-marked.png' : 'screenshot.png',
-    contentType: 'image/png',
-    bytes: png,
-  );
+  static FeedbackAttachment _shotAttachment(Uint8List png, {bool marked = false, String? fileName}) =>
+      FeedbackAttachment(
+        kind: AttachmentKind.screenshot,
+        fileName: fileName ?? (marked ? 'screenshot-marked.png' : 'screenshot.png'),
+        contentType: 'image/png',
+        bytes: png,
+      );
+
+  /// The marked screenshots of earlier screens, then the pending one: one per screen pointed at.
+  List<FeedbackAttachment> _shotAttachments(List<Uint8List> earlier, Uint8List? shot) {
+    final all = [...earlier, ?shot];
+    return [
+      for (final (index, png) in all.indexed)
+        _shotAttachment(
+          png,
+          fileName: index < earlier.length || _pendingMarked
+              ? (all.length > 1 ? 'screenshot-marked-${index + 1}.png' : 'screenshot-marked.png')
+              : 'screenshot.png',
+        ),
+    ];
+  }
 
   SeaproofRecording? get _sendRecording => _recordingForOwn ? null : widget.recording;
 
@@ -406,6 +561,10 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
       setState(() {
         _pendingShot = png;
         _pendingMarked = true;
+        // Later pins are drawn on top of the markup, which already shows the pins so far.
+        if (_pinBase case final base? when _pins.isNotEmpty) {
+          _pinBase = (png: png, drawn: _pins.length, screen: base.screen);
+        }
       });
     } else {
       unawaited(
@@ -433,16 +592,18 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
       return;
     }
 
-    if (text.isEmpty) {
+    // Notes at the pins can say it all; then they are the description.
+    final description = text.isEmpty ? _pinNotes : text;
+    if (description.isEmpty) {
       setState(() => _error = _strings.descriptionRequired);
       return;
     }
 
     _dismissKeyboard();
-    await _save(text, linkedTo);
+    await _save(description, linkedTo, typed: text.isNotEmpty);
   }
 
-  Future<void> _save(String description, Suggestion? linkedTo) async {
+  Future<void> _save(String description, Suggestion? linkedTo, {bool typed = true}) async {
     final identified = _controller.user;
     final email = _reporterEmail;
     final user = identified == null && email.isEmpty
@@ -454,16 +615,22 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
             email: email.isEmpty ? null : email,
           );
     final shot = _pendingShot;
+    final earlier = _earlierShots;
     final pastedShot = _pastedShot;
     final recording = _sendRecording;
     final firstLine = _lines.length;
+    for (final png in earlier) {
+      _say(_YourImage(png, _strings.screenshotMarked));
+    }
     if (shot != null) {
       _say(_YourImage(shot, _shotLabel));
     }
     if (recording != null) {
       _say(_YourImage(recording.firstFrame, _strings.recordingLabel(recording.duration), recording: recording.apng));
     }
-    _say(_YourText(description));
+    if (typed) {
+      _say(_YourText(description));
+    }
     _description.clear();
     setState(() {
       _busy = true;
@@ -477,8 +644,9 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
           user: user,
           mayContact: user?.email != null && _mayContact,
           linkedTo: linkedTo?.id,
+          doItNow: _offerDoItNow && _doItNow,
           attachments: [
-            if (shot != null) _shotAttachment(shot, marked: _pendingMarked),
+            ..._shotAttachments(earlier, shot),
             ?pastedShot,
             if (recording != null) recording.toAttachment(),
           ],
@@ -497,6 +665,7 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
       setState(() {
         _saved = result;
         _pendingShot = null;
+        _earlierShots = const [];
         _pendingMarked = false;
         _suggestions = const [];
         if (result.failedUploads.contains(pastedShot)) {
@@ -511,7 +680,19 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
       if (recording != null) {
         widget.onRemoveRecording?.call();
       }
-      await _followUp(result, description, linkedTo);
+      // What the pins point at, as one message right after the description.
+      if (_pins.isNotEmpty) {
+        try {
+          await _controller.sendMessage(result.id, _pinMessage(_pins));
+        } on SeaproofException catch (e) {
+          debugPrint('Seaproof: #${result.number} was sent, but the pins could not be added ($e).');
+        }
+      }
+      if (!mounted) {
+        return;
+      }
+      // Assist reads what the pins point at too, so it can ask about the marked element.
+      await _followUp(result, _pins.isEmpty ? description : '$description\n\n${_pinMessage(_pins)}', linkedTo);
     } on SeaproofException catch (e) {
       debugPrint('Seaproof: sending feedback failed ($e).');
       if (mounted) {
@@ -566,7 +747,7 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
 
     final show = _showOptions;
     _say(switch (_type) {
-      FeedbackType.bug when show.isNotEmpty => _AssistantLine(SeaproofStrings.fill(_strings.savedShow, number: n), [
+      FeedbackType.bug when show.isNotEmpty => _AssistantLine(SeaproofStrings.fill(_strings.savedPoint, number: n), [
         ...show,
         _Quick.done,
       ]),
@@ -679,13 +860,271 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
 
   void _onQuick(_Quick quick) {
     switch (quick) {
-      case _Quick.mark:
-        unawaited(_startAnnotating());
+      case _Quick.point:
+      case _Quick.pointAgain:
+        _startPointing();
       case _Quick.record:
         _record();
       case _Quick.done:
         setState(() => _finished = true);
         _closeTimer = Timer(const Duration(seconds: 2), widget.onClose);
+    }
+  }
+
+  String _pinMessage(List<Pin> pins) =>
+      pinMessage(pins, roles: _strings.pinRoles, pin: _strings.pin, spot: _strings.spotOnScreen);
+
+  String get _pinNotes => [
+    for (final pin in _pins)
+      if (pin.note?.trim() case final note? when note.isNotEmpty) note,
+  ].join('\n');
+
+  /// Pointing mode: the conversation steps aside and the next tap on the app places a pin.
+  void _startPointing() {
+    _dismissKeyboard();
+    // The element map reads the semantics tree, which is built only while someone needs it.
+    _semantics ??= SemanticsBinding.instance.ensureSemantics();
+    final guide = _controller.isTesterMode && !_guideShown;
+    _guideShown = true;
+    setState(() {
+      _pointing = true;
+      _pointingHint = guide ? _strings.pointingGuide : _strings.pointingHint;
+      _hover = null;
+      _error = null;
+    });
+  }
+
+  void _stopPointing() {
+    _semantics?.dispose();
+    _semantics = null;
+    setState(() {
+      _pointing = false;
+      _hover = null;
+    });
+  }
+
+  /// The element at [local], a point in the panel, read from the app's semantics.
+  PointedElement? _elementAt(Offset local) {
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) {
+      return null;
+    }
+    final root = box.owner?.semanticsOwner?.rootSemanticsNode;
+    if (root == null) {
+      return null;
+    }
+    final masks = widget.maskRects?.call() ?? const <Rect>[];
+    return elementAt(
+      box.localToGlobal(local),
+      root: root,
+      devicePixelRatio: View.of(context).devicePixelRatio,
+      screen: box.size,
+      toLocal: (r) => Rect.fromPoints(box.globalToLocal(r.topLeft), box.globalToLocal(r.bottomRight)),
+      isMasked: (r) => masks.any((m) => m.overlaps(r)),
+    );
+  }
+
+  /// A tap placed a pin: next, an optional note at the pin.
+  void _pick(Offset local) {
+    final element = _elementAt(local);
+    _stopPointing();
+    final pin = Pin(number: _pins.length + 1, point: local, element: element);
+    var screen = _screen;
+    if (_screenChanged) {
+      // The app shows something the screenshot does not: this screen gets a screenshot of its own, taken now.
+      screen = _screen + 1;
+      _baseLoading = (screen: screen, base: _captureBase(screen));
+    }
+    setState(() {
+      _screen = screen;
+      _screenChanged = false;
+      _pinScreens[pin.number] = screen;
+      _pins = [..._pins, pin];
+      _noting = pin.number;
+    });
+  }
+
+  Future<_Base?> _captureBase(int screen) async {
+    final capture = widget.capture;
+    // Before the report is saved, a screenshot the user removed (or never added) stays out.
+    if (capture == null || (_saved == null && _pendingShot == null)) {
+      return null;
+    }
+    final png = await capture();
+    return png == null ? null : (png: png, drawn: 0, screen: screen);
+  }
+
+  int _screenOf(Pin pin) => _pinScreens[pin.number] ?? 0;
+
+  /// The pending screenshot becomes the marked one; the one of an earlier screen stays if something is marked on it.
+  void _showMarked(Uint8List png, int screen) {
+    setState(() {
+      if (screen != _shotScreen) {
+        _shotScreen = screen;
+        if (_pendingShot case final earlier? when _pendingMarked) {
+          _earlierShots = [..._earlierShots, earlier];
+        }
+      }
+      _pendingShot = png;
+      _pendingMarked = true;
+    });
+  }
+
+  /// Sets the conversation aside, so the user can use the app to get to another screen.
+  void _goToAnotherScreen() {
+    _dismissKeyboard();
+    if (_pointing) {
+      _stopPointing();
+    }
+    setState(() {
+      _away = true;
+      _screenChanged = true;
+    });
+    widget.onAway?.call();
+  }
+
+  void _cameBack(bool point) {
+    if (!mounted) {
+      return;
+    }
+    setState(() => _away = false);
+    if (point) {
+      _startPointing();
+    }
+  }
+
+  /// The note is written (or skipped): the pin joins the conversation, and once saved, the report.
+  Future<void> _finishPin(String? note, Offset? position) async {
+    final number = _noting;
+    if (number == null) {
+      return;
+    }
+    final all = [
+      for (final p in _pins)
+        if (p.number == number) p.copyWith(note: note?.trim(), notePosition: position) else p,
+    ];
+    final pin = all.firstWhere((p) => p.number == number);
+    final label = pinLabel(pin.element, _strings.pinRoles) ?? _strings.spotOnScreen;
+    setState(() {
+      _noting = null;
+      _pins = all;
+    });
+    _say(_YourPin(pin.number, label, pin.note?.trim().isEmpty ?? true ? null : pin.note!.trim()));
+    final marked = await _markScreenshot(all, _screenOf(pin));
+    if (!mounted) {
+      return;
+    }
+    final hasNote = pin.note?.trim().isNotEmpty ?? false;
+    final saved = _saved;
+    if (saved == null) {
+      // Goes with the first message: the marked screenshot replaces the plain one.
+      if (marked != null) {
+        _showMarked(marked, _screenOf(pin));
+      }
+      _say(_AssistantLine((hasNote ? _strings.pinnedWithNote : _strings.pinnedAsk).replaceAll('{label}', label)));
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final message = await _controller.sendMessage(saved.id, _pinMessage([pin]));
+      if (marked != null) {
+        await _controller.addAttachments(saved.id, [_shotAttachment(marked, marked: true)], messageId: message.id);
+      }
+      _say(
+        _AssistantLine(
+          SeaproofStrings.fill(_strings.pinnedSaved, number: saved.number).replaceAll('{label}', label),
+          const [_Quick.pointAgain, _Quick.done],
+        ),
+      );
+    } on SeaproofException catch (e) {
+      debugPrint('Seaproof: adding the pin to #${saved.number} failed ($e).');
+      if (mounted) {
+        setState(() => _error = _strings.addFailed);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  /// Notes can be moved until they are sent: before the report is saved, and not once drawn over by markup.
+  bool _canMoveNote(Pin pin) => switch (_pinBase) {
+    final base? => _saved == null && _screenOf(pin) == base.screen && pin.number > base.drawn,
+    null => _saved == null,
+  };
+
+  Future<void> _moveNote(Pin pin, Offset position) async {
+    final all = [for (final p in _pins) p.number == pin.number ? p.copyWith(notePosition: position) : p];
+    setState(() => _pins = all);
+    final marked = await _markScreenshot(all, _screenOf(pin));
+    if (mounted && marked != null && _saved == null) {
+      _showMarked(marked, _screenOf(pin));
+    }
+  }
+
+  /// Before the report is saved, pins can be taken back.
+  void _removePins() {
+    final base = _pinBase;
+    setState(() {
+      _pins = const [];
+      _pinScreens.clear();
+      _earlierShots = const [];
+      _pinBase = null;
+      _baseLoading = null;
+      if (_screen == 0) {
+        if (base != null && _pendingShot != null) {
+          _pendingShot = base.png;
+          _pendingMarked = false;
+        }
+      } else {
+        // Back to the screenshot from when the panel opened, though the app may show another screen by now.
+        if (_pendingShot != null && _screenshot != null) {
+          _pendingShot = _screenshot;
+          _pendingMarked = false;
+        }
+        _shotScreen = 0;
+        _screen = 0;
+        _screenChanged = true;
+      }
+    });
+  }
+
+  /// The screenshot of [screen] with its pins drawn in, or null when there is none (pins then go as text only).
+  Future<Uint8List?> _markScreenshot(List<Pin> all, int screen) async {
+    var base = _pinBase?.screen == screen ? _pinBase : null;
+    if (base == null) {
+      if (screen > 0) {
+        base = _baseLoading?.screen == screen ? await _baseLoading!.base : null;
+      } else {
+        // Before the report is saved, a screenshot the user removed stays removed.
+        final png = _saved == null ? _pendingShot : _screenshot;
+        base = png == null ? null : (png: png, drawn: 0, screen: 0);
+      }
+      if (base == null || !mounted) {
+        return null;
+      }
+      _pinBase = base;
+    }
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) {
+      return null;
+    }
+    final (:png, :drawn, screen: _) = base;
+    try {
+      // A PNG's width is in its header; the screenshot covers the host, like the panel.
+      final width = ByteData.sublistView(png, 16, 20).getUint32(0);
+      return await drawPins(png, [
+        for (final p in all)
+          if (_screenOf(p) == screen && p.number > drawn) p,
+      ], scale: width / box.size.width);
+    } on Object catch (e) {
+      debugPrint('Seaproof: the pins could not be drawn on the screenshot ($e).');
+      return null;
     }
   }
 
@@ -718,41 +1157,55 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
   @override
   Widget build(BuildContext context) {
     final wide = widget._isCard(context);
-    final Widget content;
-    if (_playingRecording case final recording?) {
-      content = ChatRecordingViewer(
-        image: MemoryImage(recording),
-        title: _strings.screenRecording,
-        back: _strings.back,
-        loadFailed: _strings.loadFailed,
-        onClose: () => setState(() => _playingRecording = null),
-      );
-    } else if (_annotating) {
-      content = ScreenshotAnnotator(
-        image: _decoded!,
-        strings: _strings,
-        penColor: widget.theme.annotationColor ?? ScreenshotAnnotator.defaultPenColor,
-        hideFirst: !_controller.isTesterMode,
-        onCancel: () => setState(() => _annotating = false),
-        onDone: _finishAnnotating,
-      );
-    } else if (_finished) {
-      content = _Sent(strings: _strings, number: _saved?.number, onClose: widget.onClose);
-    } else {
-      content = _panel(context);
-    }
-
     // The host sits above the app's Navigator, outside its Scaffold's keyboard resizing.
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
-    return Padding(
-      padding: EdgeInsets.only(bottom: keyboardInset),
-      child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        excludeFromSemantics: true,
-        onTap: _dismissKeyboard,
-        child: LayoutBuilder(
-          builder: (context, constraints) =>
-              _surface(content, wide: wide, height: constraints.maxHeight, keyboardVisible: keyboardInset > 0),
+    final Widget body;
+    if (_playingRecording != null || _annotating) {
+      // Full-size tools keep a card on wide screens and the whole screen on phones.
+      final content = _annotating
+          ? ScreenshotAnnotator(
+              image: _decoded!,
+              strings: _strings,
+              penColor: widget.theme.annotationColor ?? ScreenshotAnnotator.defaultPenColor,
+              hideFirst: !_controller.isTesterMode,
+              onCancel: () => setState(() => _annotating = false),
+              onDone: _finishAnnotating,
+            )
+          : ChatRecordingViewer(
+              image: MemoryImage(_playingRecording!),
+              title: _strings.screenRecording,
+              back: _strings.back,
+              loadFailed: _strings.loadFailed,
+              onClose: () => setState(() => _playingRecording = null),
+            );
+      body = LayoutBuilder(
+        builder: (context, constraints) =>
+            _surface(content, wide: wide, height: constraints.maxHeight, keyboardVisible: keyboardInset > 0),
+      );
+    } else {
+      body = Material(
+        type: MaterialType.transparency,
+        // Tapping outside the fields hides the keyboard; buttons and the app's veil still get their taps.
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          excludeFromSemantics: true,
+          onTap: _dismissKeyboard,
+          child: LayoutBuilder(builder: (context, constraints) => _stage(context, constraints.biggest, wide: wide)),
+        ),
+      );
+    }
+
+    // The app is paused: screen readers do not reach it either, except while pointing, when its
+    // semantics name what the user points at. Seaproof's own nodes are marked, so pointing skips them.
+    return BlockSemantics(
+      blocking: !_pointing,
+      child: Semantics(
+        identifier: seaproofSemanticsIdentifier,
+        container: true,
+        explicitChildNodes: true,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: keyboardInset),
+          child: body,
         ),
       ),
     );
@@ -772,12 +1225,7 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
 
     return Stack(
       children: [
-        Positioned.fill(
-          child: GestureDetector(
-            onTap: _busy ? null : widget.onClose,
-            child: ColoredBox(color: widget.theme.barrierColor ?? const Color(0x8A000000)),
-          ),
-        ),
+        Positioned.fill(child: ColoredBox(color: widget.theme.barrierColor ?? const Color(0x8A000000))),
         Center(
           child: ConstrainedBox(
             constraints: BoxConstraints(
@@ -785,7 +1233,7 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
               maxHeight: height * (keyboardVisible ? 1 : (_annotating ? 0.92 : 0.86)),
             ),
             child: SizedBox(
-              height: _finished ? null : (_annotating ? height * 0.92 : 680),
+              height: _annotating ? height * 0.92 : 680,
               child: Material(
                 elevation: 12,
                 borderRadius: BorderRadius.circular(widget.theme.borderRadius ?? SeaproofTheme.defaultBorderRadius),
@@ -799,142 +1247,518 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
     );
   }
 
-  Widget _panel(BuildContext context) {
+  /// The paused app with the conversation floating over it (ADR 0039).
+  Widget _stage(BuildContext context, Size size, {required bool wide}) {
     final strings = _strings;
-    final theme = Theme.of(context);
     final tabs = [_Tab.send, if (_ownFeedback.isNotEmpty) _Tab.ownFeedback, if (_ideas.isNotEmpty) _Tab.ideas];
     final tab = tabs.contains(_tab) ? _tab : _Tab.send;
-    final unread = _ownFeedback.any(_controller.hasUnreadReply);
+    final noting = _pins.where((p) => p.number == _noting).firstOrNull;
+    // Pins of an earlier screen are in its screenshot; on the app they would mark the wrong thing.
+    final shown = [
+      if (!_screenChanged)
+        for (final p in _pins)
+          if (p.number != _noting && _screenOf(p) == _screen) p,
+    ];
+    // The conversation moves to the other side when the last pin is on the right half, until the
+    // user moves it themselves.
+    final lastPin = shown.lastOrNull;
+    final onLeft = wide && (_movedOnLeft ?? (lastPin != null && lastPin.point.dx > size.width * 0.55));
+    final sheetHeight = math.min(560.0, size.height - 120);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final Widget float = _finished
+        ? _sheet(
+            _Sent(
+              strings: strings,
+              number: _saved?.number,
+              onClose: widget.onClose,
+              showPoweredBy: _controller.showPoweredBy,
+            ),
+          )
+        : _signingIn
+        ? _sheet(
+            SizedBox(
+              height: math.min(sheetHeight, 420),
+              child: TesterSignInView(
+                controller: _controller,
+                strings: strings,
+                onDone: (_) => setState(() => _signingIn = false),
+              ),
+            ),
+          )
+        : switch (tab) {
+            _Tab.ownFeedback => _sheet(
+              SizedBox(
+                height: sheetHeight,
+                child: OwnFeedbackView(
+                  controller: _controller,
+                  strings: strings,
+                  items: _ownFeedback,
+                  screenshot: _screenshot,
+                  recording: _recordingForOwn ? widget.recording : null,
+                  onRecord: widget.onRecord == null ? null : () => _record(forOwnFeedback: true),
+                  onRemoveRecording: widget.onRemoveRecording,
+                  annotationColor: widget.theme.annotationColor,
+                  onRead: () => setState(() {}),
+                ),
+              ),
+            ),
+            _Tab.ideas => _sheet(
+              SizedBox(
+                height: sheetHeight,
+                child: IdeasView(
+                  controller: _controller,
+                  strings: strings,
+                  ideas: _ideas,
+                  onSuggest: () => setState(() {
+                    _tab = _Tab.send;
+                    if (_saved == null && _controller.types.contains(FeedbackType.idea)) {
+                      _type = FeedbackType.idea;
+                    }
+                  }),
+                ),
+              ),
+            ),
+            _Tab.send => _chat(context, size, wide: wide),
+          };
+
+    return Stack(
       children: [
-        if (_controller.isTesterMode) _TestStrip(label: strings.testMode, environment: _controller.environmentName),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 8, 0),
-          child: Row(
-            children: [
-              if (widget.controller.logo case final logo?)
-                Padding(
-                  padding: const EdgeInsets.only(right: 10),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 28, maxWidth: 112),
-                    child: Image.memory(
-                      logo,
-                      key: const ValueKey('seaproof-logo'),
-                      excludeFromSemantics: true,
-                      gaplessPlayback: true,
-                      // A broken image must never get in the way of feedback.
-                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        // Catches every tap, so nothing in the app is pressed by mistake while reporting. Scrolling
+        // still reaches the app.
+        Positioned.fill(
+          child: ScrollThrough(
+            hitTestApp: widget.hitTestApp,
+            child: GestureDetector(
+              key: const ValueKey('seaproof-veil'),
+              behavior: HitTestBehavior.opaque,
+              excludeFromSemantics: true,
+              onTap: _dismissKeyboard,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                color: widget.theme.barrierColor ?? (_pointing ? const Color(0x0F06202F) : const Color(0x2906202F)),
+              ),
+            ),
+          ),
+        ),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: CustomPaint(
+              painter: _PinsPainter(pins: shown, hover: _hover, width: size.width),
+            ),
+          ),
+        ),
+        if (_hover case final hover? when pinLabel(hover, strings.pinRoles) != null)
+          Positioned(
+            left: math.max(0, hover.box.left - pinPadding),
+            top: hover.box.top > 36 ? hover.box.top - pinPadding - 30 : hover.box.bottom + pinPadding + 6,
+            child: IgnorePointer(child: _PickLabel(text: pinLabel(hover, strings.pinRoles)!)),
+          ),
+        // Notes not sent yet can be dragged aside, so they cover nothing.
+        for (final pin in shown)
+          if (_canMoveNote(pin))
+            if (noteRect(pin, width: size.width) case final rect?)
+              Positioned.fromRect(
+                rect: rect,
+                child: Tooltip(
+                  message: strings.moveNote,
+                  excludeFromSemantics: true,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.grab,
+                    child: GestureDetector(
+                      key: ValueKey('seaproof-note-${pin.number}'),
+                      behavior: HitTestBehavior.opaque,
+                      onPanUpdate: (d) => _dragNote(pin.number, d.delta, size),
+                      onPanEnd: (_) {
+                        final moved = _pins.firstWhere((p) => p.number == pin.number);
+                        unawaited(_moveNote(moved, moved.notePosition ?? rect.topLeft));
+                      },
                     ),
                   ),
                 ),
-              Expanded(
-                child: Text(strings.title, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600)),
               ),
-              IconButton(icon: const Icon(Icons.close), tooltip: strings.close, onPressed: widget.onClose),
-            ],
+        if (_pointing)
+          Positioned.fill(
+            child: MouseRegion(
+              cursor: SystemMouseCursors.precise,
+              onHover: (e) => setState(() => _hover = _elementAt(e.localPosition)),
+              onExit: (_) => setState(() => _hover = null),
+              // A tap places the pin; a drag scrolls the app instead.
+              child: ScrollThrough(
+                hitTestApp: widget.hitTestApp,
+                onScroll: () => setState(() => _hover = null),
+                child: GestureDetector(
+                  key: const ValueKey('seaproof-pick'),
+                  behavior: HitTestBehavior.opaque,
+                  excludeFromSemantics: true,
+                  onTapDown: (d) => setState(() => _hover = _elementAt(d.localPosition)),
+                  onTapCancel: () => setState(() => _hover = null),
+                  onTapUp: (d) => _pick(d.localPosition),
+                ),
+              ),
+            ),
+          ),
+        if (noting != null)
+          _NoteField(
+            key: ValueKey('seaproof-note-field-${noting.number}'),
+            pin: noting,
+            area: size,
+            strings: strings,
+            onDone: (note, position) => unawaited(_finishPin(note, position)),
+          ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: _topBar(context, tabs, tab, wide: wide),
+            ),
           ),
         ),
-        if (tabs.length > 1)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
-            child: _Tabs(
-              key: const ValueKey('seaproof-tabs'),
-              tabs: [
-                for (final t in tabs)
-                  (
-                    value: t,
-                    label: switch (t) {
-                      _Tab.send => Text(strings.tabSend),
-                      _Tab.ideas => Text(strings.tabIdeas),
-                      _Tab.ownFeedback => Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(child: Text(strings.tabOwnFeedback, overflow: TextOverflow.ellipsis)),
-                          if (unread) ...[
-                            const SizedBox(width: 6),
-                            Semantics(
-                              label: strings.newReply,
-                              child: const Icon(Icons.circle, size: 8, color: SeaproofTokens.signal),
-                            ),
-                          ],
-                        ],
-                      ),
-                    },
+        Positioned.fill(
+          child: SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(wide ? 16 : 8, 72, wide ? 16 : 8, wide ? 16 : 8),
+              child: Align(
+                alignment: wide ? (onLeft ? Alignment.bottomLeft : Alignment.bottomRight) : Alignment.bottomCenter,
+                child: Transform.translate(
+                  offset: _chatOffset,
+                  child: ConstrainedBox(
+                    key: _floatKey,
+                    constraints: BoxConstraints(maxWidth: wide ? 420 : double.infinity),
+                    // The sent card shows "Powered by" itself; the chat carries it underneath (ADR 0037).
+                    child: _controller.showPoweredBy && !_finished
+                        ? Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Flexible(child: float),
+                              const SizedBox(height: 6),
+                              Center(
+                                child: Material(
+                                  color: Theme.of(context).colorScheme.surface,
+                                  shape: const StadiumBorder(),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: _PoweredBy(strings: strings),
+                                ),
+                              ),
+                            ],
+                          )
+                        : float,
                   ),
-              ],
-              selected: tab,
-              onSelected: (t) {
-                if (_tab == _Tab.ownFeedback && t != _tab && _recordingForOwn && widget.recording != null) {
-                  widget.onRemoveRecording?.call();
-                }
-                setState(() => _tab = t);
-              },
+                ),
+              ),
             ),
           ),
-        Expanded(
-          child: switch (tab) {
-            _Tab.ownFeedback => OwnFeedbackView(
-              controller: _controller,
-              strings: strings,
-              items: _ownFeedback,
-              screenshot: _screenshot,
-              recording: _recordingForOwn ? widget.recording : null,
-              onRecord: widget.onRecord == null ? null : () => _record(forOwnFeedback: true),
-              onRemoveRecording: widget.onRemoveRecording,
-              annotationColor: widget.theme.annotationColor,
-              onRead: () => setState(() {}),
-            ),
-            _Tab.ideas => IdeasView(
-              controller: _controller,
-              strings: strings,
-              ideas: _ideas,
-              onSuggest: () => setState(() {
-                _tab = _Tab.send;
-                if (_saved == null && _controller.types.contains(FeedbackType.idea)) {
-                  _type = FeedbackType.idea;
-                }
-              }),
-            ),
-            _Tab.send => _conversation(context),
-          },
         ),
       ],
     );
   }
 
-  Widget _conversation(BuildContext context) {
+  /// A card where the conversation floats. Inset by the width of the conversation's frame, so the
+  /// input rows of both line up when switching tabs.
+  Widget _sheet(Widget child) => Padding(
+    padding: const EdgeInsets.all(1),
+    child: Material(
+      elevation: 12,
+      borderRadius: BorderRadius.circular(widget.theme.borderRadius ?? SeaproofTheme.defaultBorderRadius),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    ),
+  );
+
+  /// Space between the conversation's frame and its content.
+  static const double _chatInset = 8;
+
+  void _dragNote(int number, Offset delta, Size area) {
+    setState(() {
+      _pins = [
+        for (final p in _pins)
+          if (p.number == number)
+            if (noteRect(p, width: area.width) case final rect?)
+              p.copyWith(
+                notePosition: Offset(
+                  (rect.left + delta.dx).clamp(0, math.max(0, area.width - rect.width)),
+                  (rect.top + delta.dy).clamp(0, math.max(0, area.height - rect.height)),
+                ),
+              )
+            else
+              p
+          else
+            p,
+      ];
+    });
+  }
+
+  /// Drags the conversation, kept inside the panel.
+  void _dragChat(Offset delta) {
+    final box = _floatKey.currentContext?.findRenderObject();
+    final panel = context.findRenderObject();
+    if (box is! RenderBox || panel is! RenderBox) {
+      return;
+    }
+    final rect = box.localToGlobal(Offset.zero, ancestor: panel) & box.size;
+    final dx = delta.dx.clamp(-rect.left, panel.size.width - rect.right);
+    final dy = delta.dy.clamp(-rect.top, panel.size.height - rect.bottom);
+    setState(() {
+      _movedOnLeft ??= rect.center.dx < panel.size.width / 2;
+      _chatOffset += Offset(dx, dy);
+    });
+  }
+
+  Widget _topBar(BuildContext context, List<_Tab> tabs, _Tab tab, {required bool wide}) {
+    final strings = _strings;
+    final theme = Theme.of(context);
+    final unread = _ownFeedback.any(_controller.hasUnreadReply);
+    final desktop =
+        !kIsWeb &&
+        const {TargetPlatform.macOS, TargetPlatform.windows, TargetPlatform.linux}.contains(defaultTargetPlatform);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _Pill(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (widget.controller.logo case final logo?)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8, right: 4),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 22, maxWidth: 96),
+                          child: Image.memory(
+                            logo,
+                            key: const ValueKey('seaproof-logo'),
+                            excludeFromSemantics: true,
+                            gaplessPlayback: true,
+                            // A broken image must never get in the way of feedback.
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
+                    if (tabs.length > 1 && !_finished)
+                      _PillTabs(
+                        key: const ValueKey('seaproof-tabs'),
+                        tabs: [
+                          for (final t in tabs)
+                            (
+                              value: t,
+                              label: switch (t) {
+                                _Tab.send => strings.tabSend,
+                                _Tab.ideas => strings.tabIdeas,
+                                _Tab.ownFeedback => strings.tabOwnFeedback,
+                              },
+                              dot: t == _Tab.ownFeedback && unread ? strings.newReply : null,
+                            ),
+                        ],
+                        selected: tab,
+                        onSelected: (t) {
+                          if (_tab == _Tab.ownFeedback && t != _tab && _recordingForOwn && widget.recording != null) {
+                            widget.onRemoveRecording?.call();
+                          }
+                          setState(() => _tab = t);
+                        },
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Semantics(
+                          header: true,
+                          child: Text(
+                            strings.title,
+                            style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (_controller.isTesterMode)
+                _TestStrip(
+                  label: strings.testMode,
+                  environment: _controller.environmentName,
+                  tester: _controller.tester,
+                  signInLabel: strings.testerSignIn,
+                  signOutLabel: strings.testerSignOut,
+                  onSignIn: _controller.offersTesterSignIn && !_signingIn && !_busy && !_finished
+                      ? () => setState(() => _signingIn = true)
+                      : null,
+                  onSignOut: _busy ? null : () => unawaited(_signOutTester()),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        if (!_finished)
+          Tooltip(
+            message: strings.close,
+            excludeFromSemantics: true,
+            child: _Pill(
+              key: const ValueKey('seaproof-close'),
+              onTap: widget.onClose,
+              semanticLabel: strings.close,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.close, size: 18),
+                    const SizedBox(width: 6),
+                    Text(strings.close, style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600)),
+                    if (wide && (desktop || kIsWeb)) ...[const SizedBox(width: 8), const _Kbd('Esc')],
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// The conversation, its extras and the input row, floating over the app.
+  Widget _chat(BuildContext context, Size size, {required bool wide}) {
     final strings = _strings;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final greeting = _controller.isTesterMode ? strings.greetingTester : strings.greeting;
     final lastAssistant = _lines.whereType<_AssistantLine>().lastOrNull;
+    final stepAside = _pointing || _noting != null;
+    final raise = BorderRadius.circular(16);
+
+    Widget card(Widget child) => Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Material(color: scheme.surface, elevation: 2, borderRadius: raise, child: child),
+    );
+
+    final lines = <Widget>[
+      ChatIncomingBubble(text: greeting, raised: true),
+      if (_saved == null) ...[
+        const SizedBox(height: 8),
+        Padding(
+          padding: const EdgeInsets.only(left: 34),
+          child: _TypeChips(
+            types: _controller.types,
+            selected: _type,
+            labels: strings.typeLabels,
+            onSelected: _busy
+                ? null
+                : (type) {
+                    setState(() => _type = type);
+                    _refreshSuggestions();
+                  },
+          ),
+        ),
+        if (_offerDoItNow)
+          Padding(
+            padding: const EdgeInsets.only(left: 34, top: 6),
+            child: _DoItNow(
+              label: strings.doItNow,
+              hint: strings.doItNowHint,
+              value: _doItNow,
+              onChanged: _busy ? null : (value) => setState(() => _doItNow = value),
+            ),
+          ),
+      ],
+      for (final line in _lines) ...[
+        const SizedBox(height: 10),
+        switch (line) {
+          _AssistantLine() => ChatIncomingBubble(
+            text: line.text,
+            raised: true,
+            actions: identical(line, lastAssistant) && !_busy
+                ? [
+                    for (final quick in line.quickReplies)
+                      _QuickReply(
+                        key: ValueKey('seaproof-quick-${quick.name}'),
+                        label: switch (quick) {
+                          _Quick.point => strings.showWhere,
+                          _Quick.pointAgain => strings.pointAgain,
+                          _Quick.record => strings.recordScreen,
+                          _Quick.done => strings.closeChat,
+                        },
+                        icon: switch (quick) {
+                          _Quick.point || _Quick.pointAgain => Icons.place_outlined,
+                          _Quick.record => Icons.videocam_outlined,
+                          _Quick.done => null,
+                        },
+                        primary: quick == _Quick.done,
+                        onPressed: () => _onQuick(quick),
+                      ),
+                  ]
+                : const [],
+          ),
+          _YourText() => ChatOutgoingBubble(raised: true, child: Text(line.text)),
+          _YourPin() => ChatOutgoingBubble(
+            raised: true,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _PinBadge(number: line.number, label: '${strings.pin} ${line.number}'),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(line.label),
+                      if (line.note case final note?) Text(note, style: const TextStyle(fontWeight: FontWeight.w400)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          _YourImage() => ChatImageBubble(
+            image: MemoryImage(line.png),
+            label: line.label,
+            raised: true,
+            onTap: _busy
+                ? null
+                : () {
+                    if (line.recording case final recording?) {
+                      _playRecording(recording);
+                    } else {
+                      unawaited(_startAnnotating(sentScreenshot: line.png));
+                    }
+                  },
+          ),
+        },
+      ],
+      if (_busy) ...[const SizedBox(height: 10), const ChatIncomingBubble(text: '…', raised: true)],
+    ];
 
     final extras = <Widget>[
       if (_saved == null && _suggestions.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-          child: SuggestionList(
-            suggestions: _suggestions,
-            voted: _voted,
-            strings: strings,
-            onLink: (s) => unawaited(_send(linkedTo: s)),
-            onVote: (s) => unawaited(_toggleVote(s)),
+        card(
+          Padding(
+            padding: const EdgeInsets.all(10),
+            child: SuggestionList(
+              suggestions: _suggestions,
+              voted: _voted,
+              strings: strings,
+              onLink: (s) => unawaited(_send(linkedTo: s)),
+              onVote: (s) => unawaited(_toggleVote(s)),
+            ),
           ),
         ),
       if (_error case final error?)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Semantics(
-            liveRegion: true,
-            child: Text(error, style: TextStyle(color: scheme.error)),
+        card(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(error, style: TextStyle(color: scheme.error)),
+            ),
           ),
         ),
       if (_pendingShot case final shot?)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-          child: ChatAttachmentRow(
+        card(
+          ChatAttachmentRow(
             key: const ValueKey('seaproof-pending-screenshot'),
             preview: Image.memory(shot, height: 40, width: 56, fit: BoxFit.cover, gaplessPlayback: true),
             title: _shotLabel,
@@ -944,24 +1768,35 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
             onRemove: _busy ? null : () => setState(() => _pendingShot = null),
           ),
         ),
+      if (_saved == null && _pins.isNotEmpty)
+        card(
+          ChatAttachmentRow(
+            key: const ValueKey('seaproof-pending-pins'),
+            preview: const SizedBox(width: 56, height: 40, child: Icon(Icons.place_outlined, color: pinColor)),
+            title: '${strings.pins(_pins.length)} · ${strings.sentWithMessage}',
+            removeTooltip: strings.removePins,
+            removeKey: const ValueKey('seaproof-remove-pins'),
+            onRemove: _busy ? null : _removePins,
+          ),
+        ),
       if (_pastedShot case final image?)
-        Padding(
-          key: _pastedPreview,
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-          child: ChatAttachmentRow(
-            key: const ValueKey('seaproof-pasted-screenshot'),
-            preview: Image.memory(image.bytes, height: 40, width: 56, fit: BoxFit.cover, gaplessPlayback: true),
-            title: strings.pastedScreenshot,
-            onTap: _busy ? null : () => _startAnnotating(pasted: true),
-            removeTooltip: strings.removeScreenshot,
-            removeKey: const ValueKey('seaproof-remove-pasted-screenshot'),
-            onRemove: _busy ? null : () => setState(() => _pastedShot = null),
+        card(
+          KeyedSubtree(
+            key: _pastedPreview,
+            child: ChatAttachmentRow(
+              key: const ValueKey('seaproof-pasted-screenshot'),
+              preview: Image.memory(image.bytes, height: 40, width: 56, fit: BoxFit.cover, gaplessPlayback: true),
+              title: strings.pastedScreenshot,
+              onTap: _busy ? null : () => _startAnnotating(pasted: true),
+              removeTooltip: strings.removeScreenshot,
+              removeKey: const ValueKey('seaproof-remove-pasted-screenshot'),
+              onRemove: _busy ? null : () => setState(() => _pastedShot = null),
+            ),
           ),
         ),
       if (_sendRecording case final recording? when _saved == null)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-          child: ChatAttachmentRow(
+        card(
+          ChatAttachmentRow(
             key: const ValueKey('seaproof-pending-recording'),
             preview: Image.memory(
               recording.firstFrame,
@@ -980,193 +1815,262 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
         ),
     ];
 
-    // The keyboard only changes the height available here, never which widgets are built where:
-    // moving a widget would rebuild the focused text field and close the keyboard again on iOS.
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SizedBox(height: 8),
-        const Divider(height: 1),
-        // The composer below is laid out first, so it always fits; the conversation and the
-        // suggestions and previews share what is left.
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) => Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: ChatHistory(
+    // Older lines fade, so the eye goes to the newest; hovering brings them back.
+    final faded = [
+      for (final (index, line) in lines.indexed)
+        Opacity(opacity: !_chatHovered && index < lines.length - 8 ? 0.55 : 1, child: line),
+    ];
+
+    final grip = Semantics(
+      label: strings.moveChat,
+      child: Tooltip(
+        message: strings.moveChat,
+        excludeFromSemantics: true,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.grab,
+          child: GestureDetector(
+            key: const ValueKey('seaproof-move-chat'),
+            behavior: HitTestBehavior.opaque,
+            // Follows the finger from where it went down, not from where the drag was recognised.
+            dragStartBehavior: DragStartBehavior.down,
+            onPanUpdate: (d) => _dragChat(d.delta),
+            onDoubleTap: () => setState(() {
+              _chatOffset = Offset.zero;
+              _movedOnLeft = null;
+            }),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: Material(
+                color: scheme.surface,
+                elevation: 2,
+                shape: const StadiumBorder(),
+                child: const SizedBox(width: 44, height: 20, child: Icon(Icons.drag_indicator, size: 16)),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _chatHovered = true),
+      onExit: (_) => setState(() => _chatHovered = false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.all(_chatInset),
+        decoration: BoxDecoration(
+          // A thin frame when hovered, so there is something to take hold of.
+          border: Border.all(color: _chatHovered ? scheme.outline.withValues(alpha: 0.7) : Colors.transparent),
+          borderRadius: BorderRadius.circular(28),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // On touch screens there is no hover, so the grip is always there.
+            AnimatedOpacity(
+              opacity: _chatHovered || !wide ? 1 : 0,
+              duration: const Duration(milliseconds: 200),
+              child: Center(child: grip),
+            ),
+            Flexible(
+              child: ShaderMask(
+                shaderCallback: (rect) => const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x00000000), Color(0xFF000000)],
+                  stops: [0, 0.08],
+                ).createShader(rect),
+                blendMode: BlendMode.dstIn,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: size.height * (wide ? 0.6 : 0.44)),
+                  child: ListView(
                     key: const ValueKey('seaproof-conversation'),
                     controller: _scroll,
-                    children: [
-                      ChatIncomingBubble(text: greeting),
-                      if (_saved == null) ...[
-                        const SizedBox(height: 8),
-                        Padding(
-                          padding: const EdgeInsets.only(left: 34),
-                          child: _TypeChips(
-                            types: _controller.types,
-                            selected: _type,
-                            labels: strings.typeLabels,
-                            onSelected: _busy
-                                ? null
-                                : (type) {
-                                    setState(() => _type = type);
-                                    _refreshSuggestions();
-                                  },
-                          ),
-                        ),
-                      ],
-                      for (final line in _lines) ...[
-                        const SizedBox(height: 10),
-                        switch (line) {
-                          _AssistantLine() => ChatIncomingBubble(
-                            text: line.text,
-                            actions: identical(line, lastAssistant) && !_busy
-                                ? [
-                                    for (final quick in line.quickReplies)
-                                      _QuickReply(
-                                        key: ValueKey('seaproof-quick-${quick.name}'),
-                                        label: switch (quick) {
-                                          _Quick.mark => strings.markOnScreen,
-                                          _Quick.record => strings.recordScreen,
-                                          _Quick.done => strings.closeChat,
-                                        },
-                                        icon: switch (quick) {
-                                          _Quick.mark => Icons.photo_camera_outlined,
-                                          _Quick.record => Icons.videocam_outlined,
-                                          _Quick.done => null,
-                                        },
-                                        primary: quick == _Quick.done,
-                                        onPressed: () => _onQuick(quick),
-                                      ),
-                                  ]
-                                : const [],
-                          ),
-                          _YourText() => ChatOutgoingBubble(child: Text(line.text)),
-                          _YourImage() => ChatImageBubble(
-                            image: MemoryImage(line.png),
-                            label: line.label,
-                            onTap: _busy
-                                ? null
-                                : () {
-                                    if (line.recording case final recording?) {
-                                      _playRecording(recording);
-                                    } else {
-                                      unawaited(_startAnnotating(sentScreenshot: line.png));
-                                    }
-                                  },
-                          ),
-                        },
-                      ],
-                      if (_busy) ...[const SizedBox(height: 10), const ChatIncomingBubble(text: '…')],
-                    ],
+                    shrinkWrap: true,
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: const EdgeInsets.fromLTRB(4, 24, 4, 4),
+                    children: stepAside
+                        ? [if (_pointing) ChatIncomingBubble(text: _pointingHint, raised: true)]
+                        : faded,
                   ),
                 ),
-                ConstrainedBox(
+              ),
+            ),
+            if (!stepAside && extras.isNotEmpty)
+              Flexible(
+                child: ConstrainedBox(
                   key: const ValueKey('seaproof-extras'),
-                  constraints: BoxConstraints(maxHeight: constraints.maxHeight * _extrasShare),
+                  constraints: BoxConstraints(maxHeight: size.height * _extrasShare),
                   child: SingleChildScrollView(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: extras),
                   ),
                 ),
-              ],
-            ),
-          ),
+              ),
+            const SizedBox(height: 8),
+            if (_pointing) _pointingRow(context) else if (_noting == null) _composer(),
+          ],
         ),
-        _composer(),
-      ],
+      ),
     );
   }
 
+  Widget _pointingRow(BuildContext context) => Material(
+    key: const ValueKey('seaproof-pointing'),
+    color: Theme.of(context).colorScheme.surface,
+    elevation: 6,
+    shape: const StadiumBorder(side: BorderSide(color: pinColor, width: 2)),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+      child: Row(
+        children: [
+          const Icon(Icons.place_outlined, color: pinColor),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(_strings.pointingNow, style: const TextStyle(fontWeight: FontWeight.w600)),
+          ),
+          TextButton(
+            key: const ValueKey('seaproof-skip-pointing'),
+            onPressed: _stopPointing,
+            child: Text(_strings.skip),
+          ),
+        ],
+      ),
+    ),
+  );
+
   Widget _composer() {
     final strings = _strings;
+    final scheme = Theme.of(context).colorScheme;
     final hasEmail = _reporterEmail.isNotEmpty;
     final hint = _saved == null ? strings.descriptionHint : strings.addHint;
     final native = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
     const descriptionKey = ValueKey('seaproof-description');
-
-    return ChatComposer(
-      key: const ValueKey('seaproof-composer'),
-      editor: native
-          ? KeyedSubtree(
-              key: descriptionKey,
-              child: IosComposer(
-                key: _iosComposer,
-                controller: _description,
-                hint: hint,
-                onImage: _pasteScreenshot,
-                enabled: !_busy,
-                onFocus: _emailFocus.unfocus,
-              ),
-            )
-          : ChatTextField(
-              fieldKey: descriptionKey,
+    final editor = native
+        ? KeyedSubtree(
+            key: descriptionKey,
+            child: IosComposer(
+              key: _iosComposer,
               controller: _description,
               hint: hint,
-              maxLength: 10000,
-              autofocus: true,
-              onSubmit: () => unawaited(_send()),
+              onImage: _pasteScreenshot,
+              enabled: !_busy,
+              onFocus: _emailFocus.unfocus,
             ),
-      details: _saved == null && _showEmail
-          ? Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    key: const ValueKey('seaproof-email'),
-                    focusNode: _emailFocus,
-                    controller: _email,
-                    keyboardType: TextInputType.emailAddress,
-                    textInputAction: TextInputAction.done,
-                    autofillHints: const [AutofillHints.email],
-                    decoration: InputDecoration(labelText: strings.emailLabel, isDense: true),
-                    onChanged: (_) => setState(() => _emailEdited = true),
-                  ),
-                  if (!_controller.isTesterMode && hasEmail)
-                    CheckboxListTile(
-                      key: const ValueKey('seaproof-may-contact'),
-                      value: _mayContact,
-                      onChanged: (v) => setState(() => _mayContact = v ?? false),
-                      title: Text(strings.mayContact),
-                      controlAffinity: ListTileControlAffinity.leading,
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
+          )
+        : ChatTextField(
+            fieldKey: descriptionKey,
+            controller: _description,
+            hint: hint,
+            maxLength: 10000,
+            autofocus: true,
+            onSubmit: () => unawaited(_send()),
+          );
+
+    return Material(
+      key: const ValueKey('seaproof-composer'),
+      color: scheme.surface,
+      elevation: 6,
+      borderRadius: BorderRadius.circular(26),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_saved == null && _showEmail)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      key: const ValueKey('seaproof-email'),
+                      focusNode: _emailFocus,
+                      controller: _email,
+                      keyboardType: TextInputType.emailAddress,
+                      textInputAction: TextInputAction.done,
+                      autofillHints: const [AutofillHints.email],
+                      decoration: InputDecoration(labelText: strings.emailLabel, isDense: true),
+                      onChanged: (_) => setState(() => _emailEdited = true),
                     ),
-                ],
+                    if (!_controller.isTesterMode && hasEmail)
+                      CheckboxListTile(
+                        key: const ValueKey('seaproof-may-contact'),
+                        value: _mayContact,
+                        onChanged: (v) => setState(() => _mayContact = v ?? false),
+                        title: Text(strings.mayContact),
+                        controlAffinity: ListTileControlAffinity.leading,
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                      ),
+                  ],
+                ),
               ),
-            )
-          : null,
-      actions: [
-        if (_screenshot != null)
-          IconButton(
-            key: const ValueKey('seaproof-mark'),
-            icon: const Icon(Icons.photo_camera_outlined),
-            tooltip: strings.markOnScreen,
-            onPressed: _busy ? null : _startAnnotating,
-          ),
-        if (widget.onRecord != null)
-          IconButton(
-            key: const ValueKey('seaproof-record'),
-            icon: const Icon(Icons.videocam_outlined),
-            tooltip: strings.recordScreen,
-            onPressed: _busy ? null : _record,
-          ),
-        if (_saved == null)
-          IconButton(
-            key: const ValueKey('seaproof-toggle-email'),
-            isSelected: _showEmail || hasEmail,
-            icon: Badge(isLabelVisible: hasEmail, child: const Icon(Icons.alternate_email)),
-            tooltip: hasEmail ? strings.editEmail : strings.addEmail,
-            onPressed: _busy ? null : _toggleEmail,
-          ),
-      ],
-      send: IconButton.filled(
-        key: const ValueKey('seaproof-send'),
-        icon: const Icon(Icons.arrow_upward),
-        tooltip: _busy ? strings.sending : strings.send,
-        onPressed: _busy ? null : () => unawaited(_send()),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                // Point, draw and record sit behind one plus, so the row stays clean.
+                MenuAnchor(
+                  menuChildren: [
+                    MenuItemButton(
+                      key: const ValueKey('seaproof-point'),
+                      leadingIcon: const Icon(Icons.place_outlined, color: pinColor),
+                      onPressed: _startPointing,
+                      child: Text(strings.pointAtIt),
+                    ),
+                    if (widget.onAway != null)
+                      MenuItemButton(
+                        key: const ValueKey('seaproof-another-screen'),
+                        leadingIcon: const Icon(Icons.layers_outlined),
+                        onPressed: _goToAnotherScreen,
+                        child: Text(strings.anotherScreen),
+                      ),
+                    if (_screenshot != null)
+                      MenuItemButton(
+                        key: const ValueKey('seaproof-mark'),
+                        leadingIcon: const Icon(Icons.draw_outlined),
+                        onPressed: () => unawaited(_startAnnotating()),
+                        child: Text(strings.drawOnScreenshot),
+                      ),
+                    if (widget.onRecord != null)
+                      MenuItemButton(
+                        key: const ValueKey('seaproof-record'),
+                        leadingIcon: const Icon(Icons.videocam_outlined),
+                        onPressed: _record,
+                        child: Text(strings.recordScreen),
+                      ),
+                  ],
+                  builder: (context, menu, _) => IconButton(
+                    key: const ValueKey('seaproof-plus'),
+                    icon: AnimatedRotation(
+                      turns: menu.isOpen ? 0.125 : 0,
+                      duration: const Duration(milliseconds: 200),
+                      child: const Icon(Icons.add),
+                    ),
+                    tooltip: strings.addToReport,
+                    onPressed: _busy ? null : () => menu.isOpen ? menu.close() : menu.open(),
+                  ),
+                ),
+                Expanded(child: editor),
+                if (_saved == null)
+                  IconButton(
+                    key: const ValueKey('seaproof-toggle-email'),
+                    isSelected: _showEmail || hasEmail,
+                    icon: Badge(isLabelVisible: hasEmail, child: const Icon(Icons.alternate_email)),
+                    tooltip: hasEmail ? strings.editEmail : strings.addEmail,
+                    onPressed: _busy ? null : _toggleEmail,
+                  ),
+                IconButton.filled(
+                  key: const ValueKey('seaproof-send'),
+                  icon: const Icon(Icons.arrow_upward),
+                  tooltip: _busy ? strings.sending : strings.send,
+                  onPressed: _busy ? null : () => unawaited(_send()),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1174,12 +2078,32 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
 
 enum _Added { screenshot, recording }
 
-/// Testers see which environment they report from.
+/// Testers see which environment they report from, and who they are signed in as.
 class _TestStrip extends StatelessWidget {
-  const _TestStrip({required this.label, required this.environment});
+  const _TestStrip({
+    required this.label,
+    required this.environment,
+    required this.tester,
+    required this.signInLabel,
+    required this.signOutLabel,
+    required this.onSignIn,
+    required this.onSignOut,
+  });
 
   final String label;
   final String? environment;
+  final SeaproofTester? tester;
+  final String signInLabel;
+  final String signOutLabel;
+  final VoidCallback? onSignIn;
+  final VoidCallback? onSignOut;
+
+  static const _actionStyle = TextStyle(
+    color: Color(0xFFE8F0F5),
+    fontSize: 12,
+    decoration: TextDecoration.underline,
+    decorationColor: Color(0xFF9DB2C2),
+  );
 
   @override
   Widget build(BuildContext context) => ColoredBox(
@@ -1199,10 +2123,91 @@ class _TestStrip extends StatelessWidget {
             const SizedBox(width: 8),
             Text(environment, style: const TextStyle(color: Color(0xFF9DB2C2), fontSize: 12)),
           ],
+          const Spacer(),
+          if (tester case final tester?) ...[
+            Flexible(
+              child: Text(
+                '${tester.name ?? tester.email} · ${tester.group}',
+                key: const ValueKey('seaproof-tester-name'),
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Color(0xFF9DB2C2), fontSize: 12),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _StripAction(
+              key: const ValueKey('seaproof-tester-sign-out'),
+              label: signOutLabel,
+              style: _actionStyle,
+              onPressed: onSignOut,
+            ),
+          ] else if (onSignIn != null)
+            _StripAction(
+              key: const ValueKey('seaproof-tester-sign-in-button'),
+              label: signInLabel,
+              style: _actionStyle,
+              onPressed: onSignIn,
+            ),
         ],
       ),
     ),
   );
+}
+
+class _StripAction extends StatelessWidget {
+  const _StripAction({super.key, required this.label, required this.style, required this.onPressed});
+
+  final String label;
+  final TextStyle style;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    child: InkWell(
+      onTap: onPressed,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+        child: Text(label, style: style),
+      ),
+    ),
+  );
+}
+
+/// A signed-in tester asks for the fast track: a small, clear change may skip triage.
+class _DoItNow extends StatelessWidget {
+  const _DoItNow({required this.label, required this.hint, required this.value, required this.onChanged});
+
+  final String label;
+  final String hint;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return MergeSemantics(
+      child: Row(
+        children: [
+          Switch(
+            key: const ValueKey('seaproof-do-it-now'),
+            value: value,
+            onChanged: onChanged,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                Text(hint, style: theme.textTheme.bodySmall),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _QuickReply extends StatelessWidget {
@@ -1242,67 +2247,6 @@ class _QuickReply extends StatelessWidget {
             icon: Icon(icon, size: 16),
             label: child,
           );
-  }
-}
-
-/// A segmented control: a sunken track with the selected tab raised on it.
-class _Tabs extends StatelessWidget {
-  const _Tabs({super.key, required this.tabs, required this.selected, required this.onSelected});
-
-  final List<({_Tab value, Widget label})> tabs;
-  final _Tab selected;
-  final ValueChanged<_Tab>? onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    // Light: the selected tab is the panel's white on a grey track. Dark: lighter than the track.
-    final dark = theme.brightness == Brightness.dark;
-    final track = dark ? scheme.surfaceContainerLowest : scheme.surfaceContainerHighest;
-    final raised = dark ? scheme.surfaceContainerHighest : scheme.surface;
-    return DecoratedBox(
-      decoration: BoxDecoration(color: track, borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.all(3),
-        child: Row(
-          children: [
-            for (final tab in tabs)
-              Expanded(
-                child: Semantics(
-                  selected: tab.value == selected,
-                  child: Material(
-                    color: tab.value == selected ? raised : Colors.transparent,
-                    elevation: tab.value == selected ? 1 : 0,
-                    borderRadius: BorderRadius.circular(9),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(9),
-                      onTap: onSelected == null ? null : () => onSelected!(tab.value),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: 40),
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            child: DefaultTextStyle.merge(
-                              style: theme.textTheme.labelLarge?.copyWith(
-                                fontWeight: FontWeight.w600,
-                                color: tab.value == selected ? scheme.onSurface : scheme.onSurfaceVariant,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              child: tab.label,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
   }
 }
 
@@ -1372,11 +2316,12 @@ class _TypeChips extends StatelessWidget {
 }
 
 class _Sent extends StatelessWidget {
-  const _Sent({required this.strings, required this.number, required this.onClose});
+  const _Sent({required this.strings, required this.number, required this.onClose, required this.showPoweredBy});
 
   final SeaproofStrings strings;
   final int? number;
   final VoidCallback onClose;
+  final bool showPoweredBy;
 
   @override
   Widget build(BuildContext context) {
@@ -1417,7 +2362,394 @@ class _Sent extends StatelessWidget {
           ],
           const SizedBox(height: 20),
           TextButton(onPressed: onClose, child: Text(strings.close)),
+          if (showPoweredBy) ...[const SizedBox(height: 12), _PoweredBy(strings: strings)],
         ],
+      ),
+    );
+  }
+}
+
+/// A raised pill over the paused app, optionally tappable.
+class _Pill extends StatelessWidget {
+  const _Pill({super.key, required this.child, this.onTap, this.semanticLabel});
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final content = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 44),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Center(widthFactor: 1, child: child),
+      ),
+    );
+    return Material(
+      color: scheme.surface,
+      elevation: 3,
+      shape: StadiumBorder(side: BorderSide(color: scheme.outlineVariant)),
+      clipBehavior: Clip.antiAlias,
+      child: onTap == null
+          ? content
+          : Semantics(
+              button: true,
+              label: semanticLabel,
+              excludeSemantics: semanticLabel != null,
+              child: InkWell(onTap: onTap, child: content),
+            ),
+    );
+  }
+}
+
+/// A key hint, such as Esc.
+class _Kbd extends StatelessWidget {
+  const _Kbd(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ExcludeSemantics(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            left: BorderSide(color: scheme.outlineVariant),
+            top: BorderSide(color: scheme.outlineVariant),
+            right: BorderSide(color: scheme.outlineVariant),
+            bottom: BorderSide(color: scheme.outlineVariant, width: 2),
+          ),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+          child: Text(text, style: const TextStyle(fontSize: 11, fontFamily: 'monospace')),
+        ),
+      ),
+    );
+  }
+}
+
+/// The tabs as segments in the top pill.
+class _PillTabs extends StatelessWidget {
+  const _PillTabs({super.key, required this.tabs, required this.selected, required this.onSelected});
+
+  final List<({_Tab value, String label, String? dot})> tabs;
+  final _Tab selected;
+  final ValueChanged<_Tab> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final tab in tabs)
+          Semantics(
+            selected: tab.value == selected,
+            button: true,
+            child: Material(
+              color: tab.value == selected ? scheme.surfaceContainerHighest : Colors.transparent,
+              shape: const StadiumBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () => onSelected(tab.value),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 36),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          tab.label,
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: tab.value == selected ? scheme.onSurface : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        if (tab.dot case final dot?) ...[
+                          const SizedBox(width: 6),
+                          Semantics(
+                            label: dot,
+                            child: const Icon(Icons.circle, size: 8, color: SeaproofTokens.signal),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// A pin's number, as on the screen and the screenshot.
+class _PinBadge extends StatelessWidget {
+  const _PinBadge({required this.number, required this.label});
+
+  final int number;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: label,
+    excludeSemantics: true,
+    child: Container(
+      width: 22,
+      height: 22,
+      alignment: Alignment.center,
+      decoration: const BoxDecoration(color: pinColor, shape: BoxShape.circle),
+      child: Text(
+        '$number',
+        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
+      ),
+    ),
+  );
+}
+
+/// What is under the pointer, named as the pin will be.
+class _PickLabel extends StatelessWidget {
+  const _PickLabel({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(color: pinColor, borderRadius: BorderRadius.circular(8)),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 320),
+        child: Text(
+          text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+      ),
+    ),
+  );
+}
+
+/// The pins on the screen, drawn like on the screenshot, and the outline under the pointer.
+class _PinsPainter extends CustomPainter {
+  _PinsPainter({required this.pins, required this.hover, required this.width});
+
+  final List<Pin> pins;
+  final PointedElement? hover;
+  final double width;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    paintPins(canvas, pins, width: width);
+    if (hover case final hover?) {
+      final box = hover.box.inflate(pinPadding);
+      canvas
+        ..drawRRect(
+          RRect.fromRectAndRadius(box.inflate(4), const Radius.circular(12)),
+          Paint()..color = pinColor.withValues(alpha: 0.18),
+        )
+        ..drawRRect(
+          RRect.fromRectAndRadius(box, const Radius.circular(8)),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2
+            ..color = pinColor,
+        );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PinsPainter old) => old.pins != pins || old.hover != hover || old.width != width;
+}
+
+/// A small field at a new pin: what is wrong here. Enter keeps it, Esc or Skip goes on without.
+/// The grip moves it, and where it is let go is where the note is drawn.
+class _NoteField extends StatefulWidget {
+  const _NoteField({super.key, required this.pin, required this.area, required this.strings, required this.onDone});
+
+  final Pin pin;
+  final Size area;
+  final SeaproofStrings strings;
+  final void Function(String? note, Offset? position) onDone;
+
+  @override
+  State<_NoteField> createState() => _NoteFieldState();
+}
+
+class _NoteFieldState extends State<_NoteField> {
+  final TextEditingController _text = TextEditingController();
+  Offset? _position;
+
+  static const double _height = 48;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  double get _width => math.min(300, widget.area.width - 16);
+
+  /// Beside the number; on a narrow screen, where neither side fits, below the pin.
+  Offset get _initial {
+    final badge = widget.pin.badge;
+    final top = math.max(8.0, badge.dy - _height / 2);
+    if (badge.dx + 18 + _width <= widget.area.width - 8) return Offset(badge.dx + 18, top);
+    if (badge.dx - 18 - _width >= 8) return Offset(badge.dx - 18 - _width, top);
+    final below = widget.pin.element?.box.bottom ?? widget.pin.point.dy + 20;
+    return Offset(8, math.min(below + pinPadding + 10, widget.area.height - _height - 8));
+  }
+
+  void _done(String? note) => widget.onDone(note?.trim().isEmpty ?? true ? null : note!.trim(), _position);
+
+  @override
+  Widget build(BuildContext context) {
+    final position = _position ?? _initial;
+    final strings = widget.strings;
+    return Positioned(
+      left: position.dx,
+      top: position.dy,
+      width: _width,
+      child: Material(
+        color: SeaproofTokens.ink,
+        elevation: 8,
+        borderRadius: BorderRadius.circular(14),
+        child: Theme(
+          data: ThemeData.dark(),
+          child: Row(
+            children: [
+              Semantics(
+                label: strings.moveNote,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.grab,
+                  child: GestureDetector(
+                    key: const ValueKey('seaproof-move-note'),
+                    behavior: HitTestBehavior.opaque,
+                    onPanUpdate: (d) => setState(() {
+                      final next = (_position ?? _initial) + d.delta;
+                      _position = Offset(
+                        next.dx.clamp(0, math.max(0, widget.area.width - _width)),
+                        next.dy.clamp(0, math.max(0, widget.area.height - _height)),
+                      );
+                    }),
+                    child: const SizedBox(width: 28, height: _height, child: Icon(Icons.drag_indicator, size: 18)),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('seaproof-note'),
+                  controller: _text,
+                  // The field appears because the user just tapped: it is what they act on next.
+                  autofocus: true,
+                  maxLength: 500,
+                  buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: _done,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: InputDecoration(
+                    hintText: strings.noteHint,
+                    border: InputBorder.none,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                ),
+              ),
+              IconButton(
+                key: const ValueKey('seaproof-save-note'),
+                tooltip: strings.saveNote,
+                icon: const Icon(Icons.check, color: Colors.white),
+                onPressed: () => _done(_text.text),
+              ),
+              TextButton(
+                key: const ValueKey('seaproof-skip-note'),
+                onPressed: () => widget.onDone(null, null),
+                child: Text(strings.skip),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A small "Powered by seaproof" link at the bottom of the panel, on plans that keep it. The plan
+/// decides on the server ([SeaproofController.showPoweredBy]); the app cannot turn it off (ADR 0037).
+class _PoweredBy extends StatelessWidget {
+  const _PoweredBy({required this.strings});
+
+  /// Where it leads; the parameters tell the site which widget sent the visitor.
+  static final Uri url = Uri.parse('https://seaproof.io/?utm_source=widget&utm_medium=powered-by&utm_content=flutter');
+
+  final SeaproofStrings strings;
+
+  Future<void> _open() async {
+    try {
+      await launchUrl(url, mode: LaunchMode.externalApplication);
+    } on Object catch (e) {
+      // A link that cannot open must never get in the way of feedback.
+      debugPrint('Seaproof: could not open $url ($e).');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final style = (theme.textTheme.labelSmall ?? const TextStyle()).copyWith(
+      color: muted,
+      fontSize: 11,
+      fontWeight: FontWeight.w500,
+      height: 1.2,
+    );
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Semantics(
+          link: true,
+          hint: strings.opensInBrowser,
+          child: InkWell(
+            key: const ValueKey('seaproof-powered-by'),
+            borderRadius: BorderRadius.circular(999),
+            onTap: () => unawaited(_open()),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SeaproofMark(size: 16, color: muted, waterOpacity: 0.2),
+                  const SizedBox(width: 5),
+                  Text.rich(
+                    TextSpan(
+                      text: '${strings.poweredBy} ',
+                      children: [
+                        TextSpan(
+                          text: 'seaproof',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: theme.colorScheme.onSurface,
+                            letterSpacing: -0.1,
+                          ),
+                        ),
+                      ],
+                    ),
+                    style: style,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -1,5 +1,11 @@
 import 'package:flutter/material.dart';
 
+/// The soft shadow of bubbles that float over the app (ADR 0039).
+const List<BoxShadow> chatFloatShadow = [
+  BoxShadow(color: Color(0x2406202F), blurRadius: 18, offset: Offset(0, 6)),
+  BoxShadow(color: Color(0x1406202F), blurRadius: 3, offset: Offset(0, 1)),
+];
+
 /// A message on the left side of the chat.
 class ChatIncomingBubble extends StatelessWidget {
   /// Creates an incoming message with optional next actions.
@@ -8,7 +14,11 @@ class ChatIncomingBubble extends StatelessWidget {
     required this.text,
     this.actions = const [],
     this.icon = Icons.auto_awesome_outlined,
+    this.raised = false,
   });
+
+  /// Floats over the app: a shadow instead of a border.
+  final bool raised;
 
   /// The symbol identifying the sender.
   final IconData icon;
@@ -41,7 +51,8 @@ class ChatIncomingBubble extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(
                   color: scheme.surface,
-                  border: Border.all(color: scheme.outlineVariant),
+                  border: raised ? null : Border.all(color: scheme.outlineVariant),
+                  boxShadow: raised ? chatFloatShadow : null,
                   borderRadius: const BorderRadius.only(
                     topLeft: Radius.circular(4),
                     topRight: Radius.circular(16),
@@ -68,10 +79,13 @@ class ChatIncomingBubble extends StatelessWidget {
 /// A message sent by the reporter.
 class ChatOutgoingBubble extends StatelessWidget {
   /// Wraps the reporter’s message.
-  const ChatOutgoingBubble({super.key, required this.child});
+  const ChatOutgoingBubble({super.key, required this.child, this.raised = false});
 
   /// Message content.
   final Widget child;
+
+  /// Floats over the app, with a shadow.
+  final bool raised;
 
   @override
   Widget build(BuildContext context) {
@@ -84,6 +98,7 @@ class ChatOutgoingBubble extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
             color: scheme.primary,
+            boxShadow: raised ? chatFloatShadow : null,
             borderRadius: const BorderRadius.only(
               topLeft: Radius.circular(16),
               topRight: Radius.circular(4),
@@ -104,7 +119,10 @@ class ChatOutgoingBubble extends StatelessWidget {
 /// The reporter’s image preview in the conversation.
 class ChatImageBubble extends StatelessWidget {
   /// Shows an image with its description.
-  const ChatImageBubble({super.key, required this.image, required this.label, this.onTap});
+  const ChatImageBubble({super.key, required this.image, required this.label, this.onTap, this.raised = false});
+
+  /// Floats over the app, with a shadow.
+  final bool raised;
 
   /// The thumbnail source.
   final ImageProvider<Object> image;
@@ -125,7 +143,8 @@ class ChatImageBubble extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           color: theme.colorScheme.surface,
-          border: Border.all(color: theme.colorScheme.outlineVariant),
+          border: raised ? null : Border.all(color: theme.colorScheme.outlineVariant),
+          boxShadow: raised ? chatFloatShadow : null,
           borderRadius: const BorderRadius.only(
             topLeft: Radius.circular(16),
             topRight: Radius.circular(4),

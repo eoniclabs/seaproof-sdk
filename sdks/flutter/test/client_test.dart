@@ -177,6 +177,23 @@ void main() {
     );
   });
 
+  test('a tester may ask Do it now only for their group\'s types, and never for questions', () {
+    final tester = SeaproofTester.fromJson({
+      'email': 'po@shop.test',
+      'group': 'Decision makers',
+      'canFastTrack': true,
+      'fastTrackTypes': ['bug', 'chore'],
+    });
+    expect(tester.fastTrackTypes, [FeedbackType.bug]);
+    expect(tester.canFastTrackType(FeedbackType.bug), isTrue);
+    expect(tester.canFastTrackType(FeedbackType.idea), isFalse);
+
+    // Older servers send no types: every type but questions.
+    final older = SeaproofTester.fromJson({'email': 'po@shop.test', 'group': 'Decision makers', 'canFastTrack': true});
+    expect(older.canFastTrackType(FeedbackType.feedback), isTrue);
+    expect(older.canFastTrackType(FeedbackType.question), isFalse);
+  });
+
   test('rejects something that is not an API key', () {
     expect(() => SeaproofClient(apiKey: 'secret'), throwsArgumentError);
   });

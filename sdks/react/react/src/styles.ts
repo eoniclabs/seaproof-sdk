@@ -7,7 +7,7 @@
  * Variables: --seaproof-primary, --seaproof-on-primary, --seaproof-surface, --seaproof-surface-sunken,
  * --seaproof-text, --seaproof-text-muted, --seaproof-border, --seaproof-border-strong,
  * --seaproof-error, --seaproof-focus, --seaproof-radius, --seaproof-font, --seaproof-backdrop,
- * --seaproof-shadow, --seaproof-z-index.
+ * --seaproof-shadow, --seaproof-z-index. --seaproof-backdrop tints the veil over the paused app.
  *
  * The colour set in the Seaproof admin arrives as --seaproof-brand-primary and
  * --seaproof-brand-on-primary, used only when the app sets no --seaproof-primary.
@@ -65,18 +65,21 @@ export const css = `
 :where(.seaproof-launcher-tag){font:600 11px/1 var(--_mono);letter-spacing:.06em;background:#ffe8d9;color:#8a3306;border-radius:999px;padding:4px 8px;margin-right:-8px}
 :where(.seaproof-launcher-dot){position:absolute;top:-2px;right:-2px;width:14px;height:14px;border-radius:999px;background:var(--_signal);border:2px solid var(--_surface)}
 
-:where(.seaproof-backdrop){position:fixed;inset:0;z-index:calc(var(--_z) + 1);background:var(--seaproof-backdrop,rgba(6,32,47,.32));display:flex;align-items:flex-end;justify-content:flex-end;padding:20px 20px 84px}
-:where(.seaproof-panel){position:relative;width:min(400px,100%);max-height:min(720px,100%);overflow:auto;display:flex;flex-direction:column;background:var(--_surface);color:var(--_text);
+:where(.seaproof-stage){position:fixed;inset:0;z-index:calc(var(--_z) + 1);display:flex;align-items:flex-end;justify-content:flex-end;padding:76px 20px 20px;
+  color:var(--_text);font:400 14px/1.45 var(--_font);pointer-events:none}
+:where(.seaproof-stage > *){pointer-events:auto}
+:where(.seaproof-veil){position:absolute;inset:0;background:var(--seaproof-backdrop,rgba(6,32,47,.16));animation:seaproof-fade .2s var(--_ease);touch-action:none}
+:where(.seaproof-stage[data-pointing] .seaproof-veil){background:rgba(6,32,47,.06)}
+@keyframes seaproof-fade{from{opacity:0}}
+:where(.seaproof-panel){position:relative;width:min(420px,100%);max-height:min(720px,100%);overflow:auto;display:flex;flex-direction:column;background:var(--_surface);color:var(--_text);
   border:1px solid var(--_border);border-radius:var(--_radius);font:400 14px/1.45 var(--_font);
   box-shadow:var(--seaproof-shadow,0 16px 40px rgba(6,32,47,.18),0 4px 10px rgba(6,32,47,.08));animation:seaproof-rise .32s var(--_swell)}
 @keyframes seaproof-rise{from{opacity:0;transform:translateY(8px)}}
 @media (max-width:520px){
-  :where(.seaproof-backdrop){padding:0;align-items:flex-end}
-  :where(.seaproof-panel){width:100%;max-height:92%;border-radius:var(--_radius) var(--_radius) 0 0;border-bottom:0}
+  :where(.seaproof-stage){padding:68px 8px 8px}
+  :where(.seaproof-panel){width:100%;max-height:100%}
   :where(.seaproof-footer-hint){visibility:hidden}}
-:where(.seaproof-header){display:flex;align-items:center;gap:8px;padding:14px 8px 0 20px}
-:where(.seaproof-header h2){flex:1;margin:0;display:flex;align-items:center;gap:8px;font:600 18px/1.3 var(--seaproof-heading-font,Sora,var(--_font));color:var(--_text)}
-:where(.seaproof-logo){height:24px;max-width:96px;object-fit:contain}
+:where(.seaproof-logo){height:22px;max-width:96px;object-fit:contain}
 :where(.seaproof-icon-button){width:44px;height:44px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:10px;background:none;color:var(--_muted);cursor:pointer}
 :where(.seaproof-icon-button:hover){background:var(--_sunken);color:var(--_text)}
 :where(.seaproof-body){padding:14px 16px 0;display:flex;flex-direction:column;gap:12px}
@@ -84,9 +87,9 @@ export const css = `
 :where(.seaproof-footer-hint){flex:1;display:inline-flex;gap:4px;align-items:center;font-size:12px;color:var(--_muted)}
 :where(.seaproof-kbd){font:500 11px/1 var(--_mono);color:var(--_text);border:1px solid var(--_border);border-bottom-width:2px;border-radius:6px;padding:3px 5px}
 
-:where(.seaproof-tabs){display:flex;gap:3px;padding:3px;margin:10px 16px 0;background:var(--_sunken);border-radius:12px}
-:where(.seaproof-tabs button){flex:1;min-height:36px;white-space:nowrap;padding:0 6px;display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:9px;background:none;color:var(--_muted);font:600 13px var(--_font);cursor:pointer;transition:background .2s var(--_ease),color .2s var(--_ease)}
-:where(.seaproof-tabs button[aria-selected=true]){background:var(--_raised);color:var(--_text);box-shadow:0 1px 2px rgba(6,32,47,.1)}
+:where(.seaproof-tabs){display:flex;gap:2px}
+:where(.seaproof-tabs button){flex:1;min-height:36px;white-space:nowrap;padding:0 12px;display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:999px;background:none;color:var(--_muted);font:600 13px var(--_font);cursor:pointer;transition:background .2s var(--_ease),color .2s var(--_ease)}
+:where(.seaproof-tabs button[aria-selected=true]){background:var(--_sunken);color:var(--_text)}
 :where(.seaproof-dot){display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;background:var(--_signal)}
 
 :where(.seaproof-types){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0;padding:0;border:0}
@@ -186,7 +189,6 @@ export const css = `
 :where(.seaproof-mark-water){fill:currentColor;transform-origin:50% 50%;animation:seaproof-fill .6s var(--_swell) .1s both}
 :where(.seaproof-mark-line){fill:var(--_signal)}
 @keyframes seaproof-fill{from{transform:scaleY(0)}}
-:where(.seaproof-sent h2){margin:22px 0 0;font:600 24px/1.2 var(--seaproof-heading-font,Sora,var(--_font))}
 :where(.seaproof-sent p){margin:8px 0 0;font-size:15px;color:var(--_muted)}
 :where(.seaproof-ref){margin-top:16px;font:500 13px var(--_mono);background:var(--_sunken);border-radius:6px;padding:4px 10px}
 :where(.seaproof-sent-actions){display:flex;flex-direction:column;gap:6px;width:100%;margin-top:28px}
@@ -198,13 +200,34 @@ export const css = `
 :where(.seaproof-recording-dot){width:10px;height:10px;border-radius:50%;background:var(--_recording);animation:seaproof-pulse 1.2s ease-in-out infinite}
 @keyframes seaproof-pulse{50%{opacity:.35}}
 
-:where(.seaproof-test-strip){display:flex;align-items:center;gap:8px;padding:8px 20px;background:var(--_ink);color:#e8f0f5;font:600 12px/1.2 var(--_font);border-radius:calc(var(--_radius) - 1px) calc(var(--_radius) - 1px) 0 0}
+:where(.seaproof-pill.seaproof-test-strip){gap:8px;padding:0 14px;background:var(--_ink);color:#e8f0f5;font:600 12px/1.2 var(--_font);border-color:transparent}
 :where(.seaproof-test-strip .seaproof-dot){background:#ff8a3d}
 :where(.seaproof-test-strip-env){font-weight:400;color:#9db2c2}
+:where(.seaproof-test-strip-tester){margin-left:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;font-weight:400;color:#c9d8e3}
+:where(.seaproof-test-strip-tester>span){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:where(.seaproof-strip-button){border:0;background:none;padding:4px 0;color:#fff;font:600 12px var(--_font);text-decoration:underline;cursor:pointer}
+:where(.seaproof-tester){display:flex;flex-direction:column;gap:14px;padding:16px 20px 20px}
+:where(.seaproof-tester-actions){display:flex;align-items:center;justify-content:space-between;gap:12px}
+:where(.seaproof-do-it-now){display:flex;align-items:flex-start;gap:10px;margin-top:10px;padding:10px 12px;border:1px solid var(--_border);border-radius:12px;background:var(--_surface);font:13px/1.35 var(--_font);color:var(--_text);cursor:pointer}
+:where(.seaproof-do-it-now:has(input:checked)){border-color:var(--_primary);box-shadow:0 0 0 1px var(--_primary)}
+:where(.seaproof-do-it-now input){margin:2px 0 0;width:16px;height:16px;accent-color:var(--_primary)}
+:where(.seaproof-do-it-now>span){display:flex;flex-direction:column;gap:2px}
 
-:where(.seaproof-chat-panel){height:min(640px,100%)}
-:where(.seaproof-chat){flex:1;min-height:0;display:flex;flex-direction:column;margin-top:10px;border-top:1px solid var(--_border)}
-:where(.seaproof-conversation){flex:1;min-height:160px;overflow:auto;list-style:none;margin:0;padding:16px;display:flex;flex-direction:column;gap:10px;background:color-mix(in srgb,var(--_sunken) 45%,var(--_surface))}
+:where(.seaproof-float){position:relative;z-index:1;width:min(420px,100%);max-height:100%;display:flex;flex-direction:column;gap:8px;animation:seaproof-rise .32s var(--_swell);pointer-events:none}
+:where(.seaproof-float > *){pointer-events:auto}
+:where(.seaproof-float[data-side=left],.seaproof-sheet[data-side=left]){margin-right:auto}
+:where(.seaproof-conversation){min-height:0;max-height:62vh;overflow:auto;list-style:none;margin:0;padding:24px 4px 4px;display:flex;flex-direction:column;gap:10px;scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(to bottom,transparent,#000 48px);mask-image:linear-gradient(to bottom,transparent,#000 48px);pointer-events:none}
+:where(.seaproof-conversation > li){pointer-events:auto;transition:opacity .3s var(--_ease)}
+/* Older lines fade, so the eye goes to the newest. */
+:where(.seaproof-conversation > li:nth-last-child(n+5)){opacity:.55}
+:where(.seaproof-conversation:hover > li){opacity:1}
+:where(.seaproof-float .seaproof-bubble){box-shadow:0 6px 18px rgba(6,32,47,.14),0 1px 3px rgba(6,32,47,.08)}
+:where(.seaproof-float .seaproof-from-assistant .seaproof-bubble){border-color:transparent;background:var(--_raised);color:var(--_text)}
+:where(.seaproof-float .seaproof-chip,.seaproof-float .seaproof-quick){box-shadow:0 4px 12px rgba(6,32,47,.12)}
+:where(.seaproof-float .seaproof-pending-item,.seaproof-float .seaproof-chat-suggestions,.seaproof-float .seaproof-chat-error,.seaproof-float .seaproof-chat-note){background:var(--_raised);border-radius:16px;box-shadow:0 4px 12px rgba(6,32,47,.12)}
+:where(.seaproof-float .seaproof-chat-error,.seaproof-float .seaproof-chat-note){padding:8px 14px}
+:where(.seaproof-sheet){height:auto;max-height:min(560px,100%);padding-bottom:12px}
 :where(.seaproof-conversation .seaproof-message){max-width:88%}
 :where(.seaproof-from-assistant){align-self:flex-start;display:flex;flex-direction:column;gap:8px}
 :where(.seaproof-assistant-row){display:flex;align-items:flex-start;gap:8px}
@@ -216,6 +239,7 @@ export const css = `
 :where(.seaproof-quick-done){background:var(--_primary);border-color:var(--_primary);color:var(--_on-primary)}
 :where(.seaproof-quick-done:hover){background:var(--_primary);filter:brightness(1.15)}
 :where(.seaproof-chat-types){padding-left:34px}
+:where(.seaproof-float .seaproof-chip){border-color:transparent;background:var(--_raised)}
 :where(.seaproof-chips){display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;border:0}
 :where(.seaproof-chip){position:relative;display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 12px;border:1px solid var(--_border);border-radius:999px;background:var(--_surface);color:var(--_tone);font:600 13px var(--_font);cursor:pointer}
 :where(.seaproof-chip input){position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
@@ -233,17 +257,104 @@ export const css = `
 :where(.seaproof-typing span){width:6px;height:6px;border-radius:999px;background:var(--_muted);animation:seaproof-pulse 1.2s ease-in-out infinite}
 :where(.seaproof-typing span:nth-child(2)){animation-delay:.2s}
 :where(.seaproof-typing span:nth-child(3)){animation-delay:.4s}
-:where(.seaproof-chat-suggestions){padding:10px 16px 0}
-:where(.seaproof-chat-error){padding:8px 16px 0}
-:where(.seaproof-pending){display:flex;flex-direction:column;gap:6px;padding:10px 16px 0}
+:where(.seaproof-chat-suggestions){padding:10px 12px}
+:where(.seaproof-pending){display:flex;flex-direction:column;gap:6px}
 :where(.seaproof-pending-item){display:flex;align-items:center;gap:10px;padding:4px 4px 4px 6px;border:1px solid var(--_border);border-radius:12px}
+:where(.seaproof-float .seaproof-pending-item){border-color:transparent}
 :where(.seaproof-pending-item > .seaproof-icon){margin-left:6px;color:var(--_muted)}
 :where(.seaproof-pending-thumb){flex:none;width:56px;height:40px;padding:0;border:1px solid var(--_border);border-radius:8px;overflow:hidden;background:var(--_sunken);cursor:pointer}
 :where(.seaproof-pending-thumb img){width:100%;height:100%;object-fit:cover;display:block}
 :where(.seaproof-pending-text){flex:1;display:flex;flex-direction:column;gap:1px;min-width:0}
-:where(.seaproof-composer){display:flex;align-items:flex-end;gap:4px;padding:10px 10px 10px 16px}
-:where(.seaproof-panel .seaproof-composer textarea){min-height:44px;max-height:140px;resize:none;border-radius:22px;padding:11px 16px;field-sizing:content}
-:where(.seaproof-chat-note){padding:0 16px 12px}
+:where(.seaproof-composer){display:flex;align-items:flex-end;gap:4px;padding:5px;background:var(--_raised);border:1px solid var(--_border);border-radius:28px;
+  box-shadow:var(--seaproof-shadow,0 12px 32px rgba(6,32,47,.18),0 2px 6px rgba(6,32,47,.08))}
+:where(.seaproof-composer:focus-within){border-color:var(--_primary)}
+:where(.seaproof-composer textarea){flex:1;min-width:0;min-height:44px;max-height:140px;resize:none;border:0;background:none;color:var(--_text);padding:11px 8px;
+  font:400 15px/1.45 var(--_font);field-sizing:content}
+:where(.seaproof-composer textarea):focus-visible{outline:0}
+:where(.seaproof-composer textarea:focus){outline:0}
+:where(.seaproof-composer textarea::placeholder){color:var(--_muted)}
+:where(.seaproof-composer textarea[aria-invalid=true]){box-shadow:inset 0 -2px 0 var(--_error)}
+:where(.seaproof-composer .seaproof-icon-button){border-radius:999px}
+:where(.seaproof-composer-pointing){align-items:center;padding-left:16px;border:2px solid var(--_signal);color:var(--_text)}
+:where(.seaproof-composer-pointing > .seaproof-icon){color:var(--_signal)}
+:where(.seaproof-composer-hint){flex:1;font-weight:600}
+:where(.seaproof-skip){border-radius:999px;gap:8px}
+:where(.seaproof-chat-note){font-size:12px}
+
+:where(.seaproof-topbar){position:absolute;z-index:2;top:16px;left:16px;right:16px;display:flex;align-items:flex-start;justify-content:space-between;gap:8px;pointer-events:none}
+:where(.seaproof-topbar > *){pointer-events:auto}
+:where(.seaproof-topbar-start){display:flex;flex-wrap:wrap;gap:8px;min-width:0}
+:where(.seaproof-pill){display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:4px;background:var(--_raised);color:var(--_text);border:1px solid var(--_border);border-radius:999px;
+  box-shadow:0 6px 18px rgba(6,32,47,.14);font:600 13px var(--_font)}
+:where(.seaproof-brand .seaproof-logo){margin-left:8px}
+:where(.seaproof-title){margin:0;padding:0 12px;font:600 14px/1 var(--seaproof-heading-font,Sora,var(--_font))}
+:where(.seaproof-close){padding:0 8px 0 14px;cursor:pointer}
+:where(.seaproof-close:hover){background:var(--_sunken)}
+:where(.seaproof-close .seaproof-kbd){margin-left:4px}
+@media (max-width:520px){:where(.seaproof-close .seaproof-kbd){display:none}:where(.seaproof-close){padding-right:14px}}
+
+:where(.seaproof-plus){position:relative;flex:none}
+:where(.seaproof-plus-button[aria-expanded=true]){background:var(--_sunken);color:var(--_text);rotate:45deg}
+:where(.seaproof-plus-button){transition:rotate .2s var(--_ease)}
+:where(.seaproof-plus-menu){position:absolute;left:0;bottom:calc(100% + 10px);min-width:220px;display:flex;flex-direction:column;padding:6px;background:var(--_raised);
+  border:1px solid var(--_border);border-radius:18px;box-shadow:0 12px 32px rgba(6,32,47,.2);animation:seaproof-rise .2s var(--_swell)}
+:where(.seaproof-plus-menu button){display:flex;align-items:center;gap:10px;min-height:44px;padding:0 12px;border:0;border-radius:12px;background:none;color:var(--_text);font:600 14px var(--_font);text-align:left;cursor:pointer}
+:where(.seaproof-plus-menu button:hover){background:var(--_sunken)}
+:where(.seaproof-plus-menu .seaproof-icon){color:var(--_muted)}
+:where(.seaproof-plus-menu button:first-child .seaproof-icon){color:var(--_signal)}
+
+:where(.seaproof-pins){position:absolute;inset:0;pointer-events:none}
+:where(.seaproof-pick){position:absolute;inset:0;pointer-events:auto;cursor:crosshair;touch-action:none}
+:where(.seaproof-outline){position:fixed;border:3px solid var(--_signal);border-radius:8px;box-shadow:0 0 0 4px color-mix(in srgb,var(--_signal) 22%,transparent);pointer-events:none}
+:where(.seaproof-outline-hover){border-style:dashed;transition:all .08s linear}
+:where(.seaproof-pick-label){position:fixed;max-width:min(320px,calc(100vw - 32px));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:5px 10px;border-radius:8px;
+  background:var(--_signal);color:#fff;font:600 12px/1.4 var(--_font);pointer-events:none}
+:where(.seaproof-pin){position:fixed;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;translate:-50% -50%;border-radius:999px;
+  background:var(--_signal);color:#fff;font:700 13px/1 var(--_font);box-shadow:0 2px 6px rgba(6,32,47,.3);pointer-events:none}
+:where(.seaproof-pin-ring){position:fixed;width:38px;height:38px;translate:-50% -50%;border:3px solid var(--_signal);border-radius:999px;pointer-events:none}
+:where(.seaproof-pin-inline){position:static;translate:none;flex:none;width:20px;height:20px;font-size:11px;box-shadow:none}
+:where(.seaproof-pin-line){display:inline-flex;align-items:center;gap:8px}
+:where(.seaproof-pin-line-text){display:flex;flex-direction:column;gap:2px}
+:where(.seaproof-pin-line-note){font-weight:400;opacity:.85}
+:where(.seaproof-pin-note){position:fixed;padding:6px 10px;border-radius:8px;background:var(--_ink);color:#fff;font:600 13px/1.35 var(--_font);box-shadow:0 4px 12px rgba(6,32,47,.25);
+  pointer-events:none;overflow-wrap:anywhere}
+:where(.seaproof-pin-note[data-movable]){pointer-events:auto;cursor:grab;touch-action:none}
+:where(.seaproof-pin-note[data-movable]:active){cursor:grabbing}
+:where(.seaproof-leader){position:fixed;inset:0;overflow:visible;pointer-events:none}
+:where(.seaproof-leader line){stroke:var(--_ink);stroke-width:2}
+:where(.seaproof-note-field){position:fixed;z-index:3;width:min(300px,calc(100vw - 16px));display:flex;align-items:center;gap:2px;padding:3px;background:var(--_ink);border-radius:14px;
+  box-shadow:0 8px 24px rgba(6,32,47,.3);pointer-events:auto;animation:seaproof-rise .2s var(--_swell)}
+:where(.seaproof-note-field input){flex:1;min-width:0;min-height:40px;border:0;background:none;color:#fff;font:500 14px var(--_font);padding:0 6px}
+:where(.seaproof-note-field input):focus-visible{outline:0}
+:where(.seaproof-note-field input:focus){outline:0}
+:where(.seaproof-note-field:focus-within){box-shadow:0 8px 24px rgba(6,32,47,.3),0 0 0 2px var(--_signal)}
+:where(.seaproof-note-field input::placeholder){color:#9db2c2}
+:where(.seaproof-note-field .seaproof-icon-button){width:40px;height:40px;color:#fff}
+:where(.seaproof-note-field .seaproof-icon-button:hover){background:#123a52}
+:where(.seaproof-note-skip){min-height:40px;padding:0 10px;color:#9db2c2;font-size:13px}
+:where(.seaproof-note-skip:hover){background:#123a52;color:#fff}
+:where(.seaproof-note-grip){display:flex;align-items:center;justify-content:center;width:24px;height:40px;border:0;padding:0;background:none;color:#9db2c2;cursor:grab;touch-action:none}
+
+/* The conversation can be dragged by its grip; a thin frame shows it on hover. */
+:where(.seaproof-float){border-radius:28px;outline:1px solid transparent;outline-offset:8px;transition:outline-color .2s var(--_ease)}
+:where(.seaproof-float:hover,.seaproof-float:has(.seaproof-float-grip:focus-visible)){outline-color:color-mix(in srgb,var(--_border-strong) 70%,transparent)}
+:where(.seaproof-float-grip){position:absolute;top:-6px;left:50%;translate:-50% -50%;z-index:1;display:flex;align-items:center;justify-content:center;width:44px;height:24px;
+  border:1px solid var(--_border);border-radius:999px;background:var(--_raised);color:var(--_muted);cursor:grab;touch-action:none;opacity:0;
+  box-shadow:0 2px 6px rgba(6,32,47,.12);transition:opacity .2s var(--_ease)}
+:where(.seaproof-float-grip .seaproof-icon){rotate:90deg}
+:where(.seaproof-float:hover .seaproof-float-grip,.seaproof-float-grip:focus-visible){opacity:1}
+:where(.seaproof-float-grip:active){cursor:grabbing}
+@media (hover:none){:where(.seaproof-float-grip){opacity:1}}
+:where(.seaproof-quick-point){border-color:var(--_signal);color:var(--_text)}
+:where(.seaproof-quick-point .seaproof-icon){color:var(--_signal)}
+:where(.seaproof-sent-title){margin:22px 0 0;font:600 24px/1.2 var(--seaproof-heading-font,Sora,var(--_font))}
+
+:where(.seaproof-powered){flex:none;align-self:center;display:inline-flex;align-items:center;gap:5px;margin:auto auto 8px;padding:4px 10px;border-radius:999px;
+  color:var(--_muted);font:500 11px/1.2 var(--_font);text-decoration:none;transition:background .2s var(--_ease),color .2s var(--_ease)}
+:where(.seaproof-powered:hover){background:var(--_sunken);color:var(--_text)}
+:where(.seaproof-powered .seaproof-mark){color:currentColor}
+:where(.seaproof-powered .seaproof-mark-water){opacity:.2;animation:none}
+:where(.seaproof-wordmark){font:600 11.5px/1 var(--seaproof-heading-font,Sora,var(--_font));letter-spacing:-.01em;color:var(--_text)}
 
 :where(.seaproof-annotator){position:fixed;inset:0;z-index:calc(var(--_z) + 2);display:flex;flex-direction:column;background:var(--_ink);color:#e8f0f5;font:400 14px/1.45 var(--_font)}
 :where(.seaproof-annotator-bar){display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px}
@@ -257,6 +368,15 @@ export const css = `
 :where(.seaproof-annotator-tools button[aria-pressed=true]){background:#123a52;color:#e8f0f5}
 :where(.seaproof-annotator-tools button:disabled){opacity:.45;cursor:default}
 :where(.seaproof-recording-hint){font-weight:400;color:#9db2c2}
+:where(.seaproof-away button){color:var(--_ink)}
+:where(.seaproof-away .seaproof-away-back){background:none;color:#fff;padding:0 14px}
+
+@media (max-width:520px){
+  :where(.seaproof-conversation){max-height:44vh}
+  :where(.seaproof-away .seaproof-recording-hint){display:none}
+  :where(.seaproof-float .seaproof-media){width:160px}}
+/* While pointing, only the instruction stays, so the app is free to point at. Last, so it wins over display rules above. */
+:where(.seaproof-stage[data-pointing] .seaproof-conversation > li:not(:last-child)){display:none}
 
 @media (prefers-reduced-motion:reduce){
   :where(.seaproof-root) :where(*){animation:none!important;transition:none!important}}

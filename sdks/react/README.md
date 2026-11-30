@@ -55,6 +55,17 @@ attached to reports. With a key in a production-mode environment, neither happen
 `useSeaproof().open()`. You can override this with `mode: "tester" | "production"` and
 `<FeedbackWidget launcher={true} />`.
 
+### Tester sign-in and Do it now
+
+With a test or staging key, the test strip at the top of the widget offers **Sign in as
+tester**. The tester enters their own e-mail address and the six-digit code Seaproof sends to
+it, so the team knows who reported even on a shared test account. The session is kept in the
+browser for 30 days, and the strip shows the tester's name and group with **Sign out**. Testers
+in a group that may use the fast track also get a **Do it now** checkbox, for the types their
+group may use (`canFastTrackType(tester, type)`). Who may sign in, and what each group may do, is set up under **Reporters** in the
+admin; see [fast track](../../docs/fast-track.md). Production keys never show sign-in or send a
+session.
+
 ### Feedback button placement
 
 In **Project Settings → Feedback button**, choose the built-in button's position, text and
@@ -84,9 +95,19 @@ createSeaproof({
   apiKey,
   diagnostics: { console: true, network: true, errors: true }, // or false
   includeDiagnostics: true,                                    // send also in production
-  reportCrashes: true,                                         // report uncaught errors on their own
+  reportErrors: true,                                          // errors to the Errors page, also in production
 });
 ```
+
+### Errors
+
+Uncaught errors and unhandled rejections go to the project's **Errors** page, grouped by problem
+and linked to reports sent in the same page load. They are on by default for test keys and off for
+production keys; `reportErrors: true` or `false` decides yourself. Until the key's environment is
+known, errors wait. Send errors your app catches with `client.captureException(error, { fingerprint, context })`.
+`client.sessionId` is the id that links reports and errors. `reportCrashes` is deprecated: it turns
+on `reportErrors`, and errors no longer become inbox reports. See
+[Errors in context](https://seaproof.io/docs/error-tracking.md).
 
 ## Styling
 
@@ -116,6 +137,9 @@ palette, and `"auto"` follows the visitor's system setting. Your variables win i
 A colour and logo set under **Branding** in the Seaproof admin are used without a release:
 the colour fills in when you have not set `--seaproof-primary`, and the logo sits at the top of
 the panel (`.seaproof-logo`). Turn both off with `branding: false` in the client options.
+
+On the Free and Team plans, a small "Powered by seaproof" link sits at the bottom of the panel
+(`.seaproof-powered`). The plan decides it on the server; Business and Enterprise leave it out.
 
 For anything else, you can target the stable classes `seaproof-launcher`, `seaproof-backdrop`,
 `seaproof-panel`, `seaproof-type`, `seaproof-tabs`, `seaproof-footer`, `seaproof-primary` and

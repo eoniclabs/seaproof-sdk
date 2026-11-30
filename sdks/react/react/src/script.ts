@@ -1,7 +1,7 @@
 import type { FeedbackType } from "@seaproof/core";
 
 /** A shortcut offered under the assistant's last message. */
-export type QuickReply = "mark" | "record" | "done";
+export type QuickReply = "point" | "pointAgain" | "record" | "done";
 
 /** What the assistant says, and the shortcuts it offers. */
 export interface AssistantTurn {
@@ -11,7 +11,8 @@ export interface AssistantTurn {
 
 export interface ScriptOptions {
   isTesterMode: boolean;
-  canMark: boolean;
+  /** Pointing at the app is offered (ADR 0039). */
+  canPoint: boolean;
   canRecord: boolean;
 }
 
@@ -31,12 +32,12 @@ export const script = {
   },
 
   saved(type: FeedbackType, number: number, options: ScriptOptions): AssistantTurn {
-    const show = showOptions(options);
+    const show = showOptions(type, options);
     switch (type) {
       case "bug":
         return {
           text: show.length
-            ? `Thanks, it is saved as #${number}. Do you want to show us where it happens?`
+            ? `Thanks, it is saved as #${number}. Can you show us where it happens?`
             : `Thanks, it is saved as #${number}. Anything to add? Otherwise you are done.`,
           quickReplies: [...show, "done"],
         };
@@ -53,7 +54,7 @@ export const script = {
   question(type: FeedbackType, number: number, question: string, first: boolean, options: ScriptOptions): AssistantTurn {
     return {
       text: first ? `Thanks, it is saved as #${number}. ${question}` : question,
-      quickReplies: [...(type === "bug" || type === "feedback" ? showOptions(options) : []), "done"],
+      quickReplies: [...showOptions(type, options), "done"],
     };
   },
 
@@ -66,14 +67,32 @@ export const script = {
           : `Added to #${number}.`;
     return { text, quickReplies: ["done"] };
   },
+
+  /** While pointing: what to do. Testers get the longer guide the first time. */
+  pointing(firstTime: boolean): string {
+    return firstTime
+      ? "Move over the app: I outline what is under the pointer. Tap to place a pin, and write there what is wrong if you like. You can scroll, drag a note aside if it covers something, and reach other screens from the + menu."
+      : "Tap where it happens. You can scroll.";
+  },
+
+  /** After a pin is placed. Before the report is saved, it goes along with the first message. */
+  pinned(label: string, number: number | null, hasNote: boolean): AssistantTurn {
+    if (number !== null) return { text: `Pinned to #${number}: ${label}. Anything to add about it?`, quickReplies: ["pointAgain", "done"] };
+    return hasNote
+      ? { text: `Got it: ${label}. Send it as it is, or tell us more first.`, quickReplies: [] }
+      : { text: `Got it: ${label}. Now tell us what is wrong there.`, quickReplies: [] };
+  },
 };
 
-function showOptions({ canMark, canRecord }: ScriptOptions): QuickReply[] {
-  return [...(canMark ? (["mark"] as const) : []), ...(canRecord ? (["record"] as const) : [])];
+/** "Show where" is offered for problems and opinions, never for ideas and questions. */
+function showOptions(type: FeedbackType, { canPoint, canRecord }: ScriptOptions): QuickReply[] {
+  if (type === "idea" || type === "question") return [];
+  return [...(canPoint ? (["point"] as const) : []), ...(canRecord ? (["record"] as const) : [])];
 }
 
 export const quickReplyLabels: Record<QuickReply, string> = {
-  mark: "Mark on the screen",
+  point: "Show where",
+  pointAgain: "Point at more",
   record: "Record the screen",
   done: "Done",
 };
