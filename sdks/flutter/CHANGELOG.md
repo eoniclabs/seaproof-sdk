@@ -1,3 +1,11 @@
+## 0.1.0-beta.3
+
+- The panel stays readable over any app: the veil now dims and blurs the app while the
+  conversation is open (clear again while pointing), the selected type chip is solid, surfaces are
+  lifted a step in dark apps. The heading and the test mode tag are a flat label instead of
+  button-like pills, with the tester sign-in as a text link. `SeaproofTheme.barrierColor` still
+  replaces the dimming.
+
 ## 0.1.0-beta.2
 
 - **Do it now** is offered only for the types the tester's group may use

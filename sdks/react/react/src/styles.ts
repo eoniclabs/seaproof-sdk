@@ -24,7 +24,7 @@ export const css = `
   --_error:var(--seaproof-error,#b42318);--_focus:var(--seaproof-focus,#e8590c);--_link:var(--seaproof-link,#145a85);
   --_radius:var(--seaproof-radius,22px);--_font:var(--seaproof-font,Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif);
   --_mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--_z:var(--seaproof-z-index,2147483000);
-  --_raised:var(--_surface);--_ink:#0a1f2e;--_signal:#e8590c;--_recording:#ff5b4a;
+  --_raised:var(--_surface);--_veil:rgba(6,32,47,.32);--_ink:#0a1f2e;--_signal:#e8590c;--_recording:#ff5b4a;
   --_bug:#b42318;--_bug-tint:#fdecea;--_feedback:#1b649f;--_feedback-tint:#e8f1fa;
   --_idea:#8a5300;--_idea-tint:#fdf3de;--_question:#0b6e61;--_question-tint:#e2f4f1;
   --_ease:cubic-bezier(.2,.8,.2,1);--_swell:cubic-bezier(.32,.72,0,1)}
@@ -33,7 +33,7 @@ export const css = `
   --_surface:var(--seaproof-surface,#0e2230);--_sunken:var(--seaproof-surface-sunken,#0a1a25);
   --_text:var(--seaproof-text,#e8f0f5);--_muted:var(--seaproof-text-muted,#9db2c2);
   --_border:var(--seaproof-border,#22405a);--_border-strong:var(--seaproof-border-strong,#5c7a92);
-  --_error:var(--seaproof-error,#ff8a7a);--_focus:var(--seaproof-focus,#ff8a3d);--_link:var(--seaproof-link,#7db8f0);--_raised:#1a3346;
+  --_error:var(--seaproof-error,#ff8a7a);--_focus:var(--seaproof-focus,#ff8a3d);--_link:var(--seaproof-link,#7db8f0);--_raised:#1a3346;--_veil:rgba(0,0,0,.65);
   --_bug:#ff8a7a;--_bug-tint:rgba(255,138,122,.12);--_feedback:#7db8f0;--_feedback-tint:rgba(125,184,240,.12);
   --_idea:#f2c14e;--_idea-tint:rgba(242,193,78,.12);--_question:#5fd3bf;--_question-tint:rgba(95,211,191,.12)}
 @media (prefers-color-scheme:dark){:where(.seaproof-root[data-seaproof-theme=auto]){
@@ -41,7 +41,7 @@ export const css = `
   --_surface:var(--seaproof-surface,#0e2230);--_sunken:var(--seaproof-surface-sunken,#0a1a25);
   --_text:var(--seaproof-text,#e8f0f5);--_muted:var(--seaproof-text-muted,#9db2c2);
   --_border:var(--seaproof-border,#22405a);--_border-strong:var(--seaproof-border-strong,#5c7a92);
-  --_error:var(--seaproof-error,#ff8a7a);--_focus:var(--seaproof-focus,#ff8a3d);--_link:var(--seaproof-link,#7db8f0);--_raised:#1a3346;
+  --_error:var(--seaproof-error,#ff8a7a);--_focus:var(--seaproof-focus,#ff8a3d);--_link:var(--seaproof-link,#7db8f0);--_raised:#1a3346;--_veil:rgba(0,0,0,.65);
   --_bug:#ff8a7a;--_bug-tint:rgba(255,138,122,.12);--_feedback:#7db8f0;--_feedback-tint:rgba(125,184,240,.12);
   --_idea:#f2c14e;--_idea-tint:rgba(242,193,78,.12);--_question:#5fd3bf;--_question-tint:rgba(95,211,191,.12)}}
 
@@ -68,8 +68,10 @@ export const css = `
 :where(.seaproof-stage){position:fixed;inset:0;z-index:calc(var(--_z) + 1);display:flex;align-items:flex-end;justify-content:flex-end;padding:76px 20px 20px;
   color:var(--_text);font:400 14px/1.45 var(--_font);pointer-events:none}
 :where(.seaproof-stage > *){pointer-events:auto}
-:where(.seaproof-veil){position:absolute;inset:0;background:var(--seaproof-backdrop,rgba(6,32,47,.16));animation:seaproof-fade .2s var(--_ease);touch-action:none}
-:where(.seaproof-stage[data-pointing] .seaproof-veil){background:rgba(6,32,47,.06)}
+/* Dims and softens the paused app, so what floats over it stays readable on any app; clears while pointing. */
+:where(.seaproof-veil){position:absolute;inset:0;background:var(--seaproof-backdrop,var(--_veil));-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+  animation:seaproof-fade .2s var(--_ease);transition:background-color .2s var(--_ease),backdrop-filter .2s var(--_ease),-webkit-backdrop-filter .2s var(--_ease);touch-action:none}
+:where(.seaproof-stage[data-pointing] .seaproof-veil){background:rgba(6,32,47,.06);-webkit-backdrop-filter:none;backdrop-filter:none}
 @keyframes seaproof-fade{from{opacity:0}}
 :where(.seaproof-panel){position:relative;width:min(420px,100%);max-height:min(720px,100%);overflow:auto;display:flex;flex-direction:column;background:var(--_surface);color:var(--_text);
   border:1px solid var(--_border);border-radius:var(--_radius);font:400 14px/1.45 var(--_font);
@@ -105,7 +107,7 @@ export const css = `
 :where(.seaproof-type[data-type=idea]){--_tone:var(--_idea);--_tint:var(--_idea-tint)}
 :where(.seaproof-type[data-type=question]){--_tone:var(--_question);--_tint:var(--_question-tint)}
 :where(.seaproof-type .seaproof-icon){color:var(--_tone)}
-:where(.seaproof-type:has(input:checked)){border:2px solid var(--_tone);padding:0 11px;background:var(--_tint)}
+:where(.seaproof-type:has(input:checked)){border:2px solid var(--_tone);padding:0 11px;background:linear-gradient(var(--_tint),var(--_tint)) var(--_surface)}
 :where(.seaproof-type:has(input:checked) .seaproof-type-check){display:block;color:var(--_tone)}
 
 :where(.seaproof-field){display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600}
@@ -200,12 +202,15 @@ export const css = `
 :where(.seaproof-recording-dot){width:10px;height:10px;border-radius:50%;background:var(--_recording);animation:seaproof-pulse 1.2s ease-in-out infinite}
 @keyframes seaproof-pulse{50%{opacity:.35}}
 
-:where(.seaproof-pill.seaproof-test-strip){gap:8px;padding:0 14px;background:var(--_ink);color:#e8f0f5;font:600 12px/1.2 var(--_font);border-color:transparent}
-:where(.seaproof-test-strip .seaproof-dot){background:#ff8a3d}
+:where(.seaproof-header){display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0;padding:8px 14px;border-radius:14px;background:var(--_raised);color:var(--_text)}
+:where(.seaproof-header-title){display:flex;align-items:center;gap:8px;min-height:20px}
+:where(.seaproof-test-strip){display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0;font:400 12px/1.2 var(--_font);color:var(--_muted)}
+:where(.seaproof-test-tag){display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;background:var(--_ink);color:#e8f0f5;font:600 11px/1.2 var(--_font)}
+:where(.seaproof-test-tag .seaproof-dot){background:#ff8a3d}
 :where(.seaproof-test-strip-env){font-weight:400;color:#9db2c2}
-:where(.seaproof-test-strip-tester){margin-left:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;font-weight:400;color:#c9d8e3}
+:where(.seaproof-test-strip-tester){display:inline-flex;align-items:center;gap:8px;min-width:0}
 :where(.seaproof-test-strip-tester>span){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:where(.seaproof-strip-button){border:0;background:none;padding:4px 0;color:#fff;font:600 12px var(--_font);text-decoration:underline;cursor:pointer}
+:where(.seaproof-strip-button){border:0;background:none;padding:4px 0;color:var(--_link);font:600 12px var(--_font);text-decoration:underline;cursor:pointer}
 :where(.seaproof-tester){display:flex;flex-direction:column;gap:14px;padding:16px 20px 20px}
 :where(.seaproof-tester-actions){display:flex;align-items:center;justify-content:space-between;gap:12px}
 :where(.seaproof-do-it-now){display:flex;align-items:flex-start;gap:10px;margin-top:10px;padding:10px 12px;border:1px solid var(--_border);border-radius:12px;background:var(--_surface);font:13px/1.35 var(--_font);color:var(--_text);cursor:pointer}
@@ -248,7 +253,8 @@ export const css = `
 :where(.seaproof-chip[data-type=feedback]){--_tone:var(--_feedback);--_tint:var(--_feedback-tint)}
 :where(.seaproof-chip[data-type=idea]){--_tone:var(--_idea);--_tint:var(--_idea-tint)}
 :where(.seaproof-chip[data-type=question]){--_tone:var(--_question);--_tint:var(--_question-tint)}
-:where(.seaproof-chip:has(input:checked)){border:1.5px solid var(--_tone);background:var(--_tint)}
+/* The tint is see-through in the dark: laid on a solid surface, the app never shows through. */
+:where(.seaproof-chip:has(input:checked)){border:1.5px solid var(--_tone);background:linear-gradient(var(--_tint),var(--_tint)) var(--_raised)}
 :where(.seaproof-chip:has(input:focus-visible)){outline:2px solid var(--_focus);outline-offset:2px}
 :where(.seaproof-media){display:flex;flex-direction:column;gap:4px;width:220px;padding:0;border:1px solid var(--_border);border-radius:16px 4px 16px 16px;overflow:hidden;background:var(--_surface)}
 :where(.seaproof-media img,.seaproof-media video){display:block;width:100%;max-height:160px;object-fit:cover;background:var(--_sunken)}
@@ -288,6 +294,7 @@ export const css = `
   box-shadow:0 6px 18px rgba(6,32,47,.14);font:600 13px var(--_font)}
 :where(.seaproof-brand .seaproof-logo){margin-left:8px}
 :where(.seaproof-title){margin:0;padding:0 12px;font:600 14px/1 var(--seaproof-heading-font,Sora,var(--_font))}
+:where(.seaproof-header .seaproof-title){padding:0}
 :where(.seaproof-close){padding:0 8px 0 14px;cursor:pointer}
 :where(.seaproof-close:hover){background:var(--_sunken)}
 :where(.seaproof-close .seaproof-kbd){margin-left:4px}

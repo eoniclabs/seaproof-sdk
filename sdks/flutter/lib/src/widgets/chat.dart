@@ -6,6 +6,15 @@ const List<BoxShadow> chatFloatShadow = [
   BoxShadow(color: Color(0x1406202F), blurRadius: 3, offset: Offset(0, 1)),
 ];
 
+/// Shadows do not show in the dark, so bubbles over a dark app get a hairline edge instead.
+Border? _floatBorder(BuildContext context) {
+  final theme = Theme.of(context);
+  if (theme.brightness != Brightness.dark) {
+    return null;
+  }
+  return Border.all(color: theme.colorScheme.onSurface.withValues(alpha: 0.12));
+}
+
 /// A message on the left side of the chat.
 class ChatIncomingBubble extends StatelessWidget {
   /// Creates an incoming message with optional next actions.
@@ -51,7 +60,7 @@ class ChatIncomingBubble extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(
                   color: scheme.surface,
-                  border: raised ? null : Border.all(color: scheme.outlineVariant),
+                  border: raised ? _floatBorder(context) : Border.all(color: scheme.outlineVariant),
                   boxShadow: raised ? chatFloatShadow : null,
                   borderRadius: const BorderRadius.only(
                     topLeft: Radius.circular(4),

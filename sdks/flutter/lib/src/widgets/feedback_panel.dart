@@ -1321,6 +1321,7 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
             _Tab.send => _chat(context, size, wide: wide),
           };
 
+    final floating = _floatingTheme(Theme.of(context));
     return Stack(
       children: [
         // Catches every tap, so nothing in the app is pressed by mistake while reporting. Scrolling
@@ -1333,10 +1334,7 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
               behavior: HitTestBehavior.opaque,
               excludeFromSemantics: true,
               onTap: _dismissKeyboard,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                color: widget.theme.barrierColor ?? (_pointing ? const Color(0x0F06202F) : const Color(0x2906202F)),
-              ),
+              child: _Veil(clear: _pointing, color: widget.theme.barrierColor),
             ),
           ),
         ),
@@ -1413,7 +1411,10 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
             bottom: false,
             child: Padding(
               padding: const EdgeInsets.all(12),
-              child: _topBar(context, tabs, tab, wide: wide),
+              child: Theme(
+                data: floating,
+                child: Builder(builder: (context) => _topBar(context, tabs, tab, wide: wide)),
+              ),
             ),
           ),
         ),
@@ -1423,30 +1424,33 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
               padding: EdgeInsets.fromLTRB(wide ? 16 : 8, 72, wide ? 16 : 8, wide ? 16 : 8),
               child: Align(
                 alignment: wide ? (onLeft ? Alignment.bottomLeft : Alignment.bottomRight) : Alignment.bottomCenter,
-                child: Transform.translate(
-                  offset: _chatOffset,
-                  child: ConstrainedBox(
-                    key: _floatKey,
-                    constraints: BoxConstraints(maxWidth: wide ? 420 : double.infinity),
-                    // The sent card shows "Powered by" itself; the chat carries it underneath (ADR 0037).
-                    child: _controller.showPoweredBy && !_finished
-                        ? Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Flexible(child: float),
-                              const SizedBox(height: 6),
-                              Center(
-                                child: Material(
-                                  color: Theme.of(context).colorScheme.surface,
-                                  shape: const StadiumBorder(),
-                                  clipBehavior: Clip.antiAlias,
-                                  child: _PoweredBy(strings: strings),
+                child: Theme(
+                  data: floating,
+                  child: Transform.translate(
+                    offset: _chatOffset,
+                    child: ConstrainedBox(
+                      key: _floatKey,
+                      constraints: BoxConstraints(maxWidth: wide ? 420 : double.infinity),
+                      // The sent card shows "Powered by" itself; the chat carries it underneath (ADR 0037).
+                      child: _controller.showPoweredBy && !_finished
+                          ? Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Flexible(child: float),
+                                const SizedBox(height: 6),
+                                Center(
+                                  child: Material(
+                                    color: floating.colorScheme.surface,
+                                    shape: const StadiumBorder(),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: _PoweredBy(strings: strings),
+                                  ),
                                 ),
-                              ),
-                            ],
-                          )
-                        : float,
+                              ],
+                            )
+                          : float,
+                    ),
                   ),
                 ),
               ),
@@ -1455,6 +1459,18 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
         ),
       ],
     );
+  }
+
+  /// In a dark app the panel's surfaces are often the app's own background colour, so the
+  /// conversation would melt into the app behind it. Lifts them a step, as Material does for
+  /// raised surfaces in the dark.
+  static ThemeData _floatingTheme(ThemeData theme) {
+    if (theme.brightness != Brightness.dark) {
+      return theme;
+    }
+    final scheme = theme.colorScheme;
+    final lifted = Color.alphaBlend(scheme.onSurface.withValues(alpha: 0.08), scheme.surface);
+    return theme.copyWith(colorScheme: scheme.copyWith(surface: lifted));
   }
 
   /// A card where the conversation floats. Inset by the width of the conversation's frame, so the
@@ -1515,34 +1531,37 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
     final desktop =
         !kIsWeb &&
         const {TargetPlatform.macOS, TargetPlatform.windows, TargetPlatform.linux}.contains(defaultTargetPlatform);
+    final showTabs = tabs.length > 1 && !_finished;
+    final logo = switch (widget.controller.logo) {
+      final bytes? => ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 22, maxWidth: 96),
+        child: Image.memory(
+          bytes,
+          key: const ValueKey('seaproof-logo'),
+          excludeFromSemantics: true,
+          gaplessPlayback: true,
+          // A broken image must never get in the way of feedback.
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        ),
+      ),
+      null => null,
+    };
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
+          // Only real buttons are pills: the tabs and Close. The heading and the test mode tag are a
+          // flat label, so nobody tries to press them.
           child: Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
-              _Pill(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (widget.controller.logo case final logo?)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 8, right: 4),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxHeight: 22, maxWidth: 96),
-                          child: Image.memory(
-                            logo,
-                            key: const ValueKey('seaproof-logo'),
-                            excludeFromSemantics: true,
-                            gaplessPlayback: true,
-                            // A broken image must never get in the way of feedback.
-                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                          ),
-                        ),
-                      ),
-                    if (tabs.length > 1 && !_finished)
+              if (showTabs)
+                _Pill(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (logo != null) Padding(padding: const EdgeInsets.only(left: 8, right: 4), child: logo),
                       _PillTabs(
                         key: const ValueKey('seaproof-tabs'),
                         tabs: [
@@ -1564,32 +1583,51 @@ class _FeedbackPanelState extends State<FeedbackPanel> {
                           }
                           setState(() => _tab = t);
                         },
-                      )
-                    else
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: Semantics(
-                          header: true,
-                          child: Text(
-                            strings.title,
-                            style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-                          ),
-                        ),
                       ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              if (_controller.isTesterMode)
-                _TestStrip(
-                  label: strings.testMode,
-                  environment: _controller.environmentName,
-                  tester: _controller.tester,
-                  signInLabel: strings.testerSignIn,
-                  signOutLabel: strings.testerSignOut,
-                  onSignIn: _controller.offersTesterSignIn && !_signingIn && !_busy && !_finished
-                      ? () => setState(() => _signingIn = true)
-                      : null,
-                  onSignOut: _busy ? null : () => unawaited(_signOutTester()),
+              if (!showTabs || _controller.isTesterMode)
+                Material(
+                  key: const ValueKey('seaproof-header'),
+                  color: theme.colorScheme.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (!showTabs)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (logo != null) Padding(padding: const EdgeInsets.only(right: 8), child: logo),
+                              Semantics(
+                                header: true,
+                                child: Text(
+                                  strings.title,
+                                  style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
+                          ),
+                        if (!showTabs && _controller.isTesterMode) const SizedBox(height: 6),
+                        if (_controller.isTesterMode)
+                          _TestStrip(
+                            label: strings.testMode,
+                            environment: _controller.environmentName,
+                            tester: _controller.tester,
+                            signInLabel: strings.testerSignIn,
+                            signOutLabel: strings.testerSignOut,
+                            onSignIn: _controller.offersTesterSignIn && !_signingIn && !_busy && !_finished
+                                ? () => setState(() => _signingIn = true)
+                                : null,
+                            onSignOut: _busy ? null : () => unawaited(_signOutTester()),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
             ],
           ),
@@ -2098,59 +2136,71 @@ class _TestStrip extends StatelessWidget {
   final VoidCallback? onSignIn;
   final VoidCallback? onSignOut;
 
-  static const _actionStyle = TextStyle(
-    color: Color(0xFFE8F0F5),
-    fontSize: 12,
-    decoration: TextDecoration.underline,
-    decorationColor: Color(0xFF9DB2C2),
-  );
-
   @override
-  Widget build(BuildContext context) => ColoredBox(
-    key: const ValueKey('seaproof-test-strip'),
-    color: SeaproofTokens.ink,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-      child: Row(
-        children: [
-          const Icon(Icons.circle, size: 8, color: Color(0xFFFF8A3D)),
-          const SizedBox(width: 8),
-          Text(
-            label,
-            style: const TextStyle(color: Color(0xFFE8F0F5), fontSize: 12, fontWeight: FontWeight.w600),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final link = TextStyle(
+      color: theme.colorScheme.primary,
+      fontSize: 12,
+      fontWeight: FontWeight.w600,
+      decoration: TextDecoration.underline,
+      decorationColor: theme.colorScheme.primary,
+    );
+    return Wrap(
+      key: const ValueKey('seaproof-test-strip'),
+      spacing: 10,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        // A small tag, not a button: it says which environment the report goes to.
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: SeaproofTokens.ink,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: const Color(0x1FE8F0F5)),
           ),
-          if (environment case final environment?) ...[
-            const SizedBox(width: 8),
-            Text(environment, style: const TextStyle(color: Color(0xFF9DB2C2), fontSize: 12)),
-          ],
-          const Spacer(),
-          if (tester case final tester?) ...[
-            Flexible(
-              child: Text(
-                '${tester.name ?? tester.email} · ${tester.group}',
-                key: const ValueKey('seaproof-tester-name'),
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Color(0xFF9DB2C2), fontSize: 12),
-              ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.circle, size: 8, color: Color(0xFFFF8A3D)),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: const TextStyle(color: Color(0xFFE8F0F5), fontSize: 11, fontWeight: FontWeight.w600),
+                ),
+                if (environment case final environment?) ...[
+                  const SizedBox(width: 6),
+                  Text(environment, style: const TextStyle(color: Color(0xFF9DB2C2), fontSize: 11)),
+                ],
+              ],
             ),
-            const SizedBox(width: 8),
-            _StripAction(
-              key: const ValueKey('seaproof-tester-sign-out'),
-              label: signOutLabel,
-              style: _actionStyle,
-              onPressed: onSignOut,
-            ),
-          ] else if (onSignIn != null)
-            _StripAction(
-              key: const ValueKey('seaproof-tester-sign-in-button'),
-              label: signInLabel,
-              style: _actionStyle,
-              onPressed: onSignIn,
-            ),
-        ],
-      ),
-    ),
-  );
+          ),
+        ),
+        if (tester case final tester?) ...[
+          Text(
+            '${tester.name ?? tester.email} · ${tester.group}',
+            key: const ValueKey('seaproof-tester-name'),
+            style: muted,
+          ),
+          _StripAction(
+            key: const ValueKey('seaproof-tester-sign-out'),
+            label: signOutLabel,
+            style: link,
+            onPressed: onSignOut,
+          ),
+        ] else if (onSignIn != null)
+          _StripAction(
+            key: const ValueKey('seaproof-tester-sign-in-button'),
+            label: signInLabel,
+            style: link,
+            onPressed: onSignIn,
+          ),
+      ],
+    );
+  }
 }
 
 class _StripAction extends StatelessWidget {
@@ -2276,7 +2326,10 @@ class _TypeChips extends StatelessWidget {
                 inMutuallyExclusiveGroup: true,
                 child: Material(
                   key: ValueKey('seaproof-type-${type.name}'),
-                  color: isSelected ? colors.tint : theme.colorScheme.surface,
+                  // The tint is see-through in the dark; on the surface it stays solid over the app.
+                  color: isSelected
+                      ? Color.alphaBlend(colors.tint, theme.colorScheme.surface)
+                      : theme.colorScheme.surface,
                   shape: StadiumBorder(
                     side: isSelected
                         ? BorderSide(color: colors.tone, width: 1.5)
@@ -2365,6 +2418,43 @@ class _Sent extends StatelessWidget {
           if (showPoweredBy) ...[const SizedBox(height: 12), _PoweredBy(strings: strings)],
         ],
       ),
+    );
+  }
+}
+
+/// Dims and softens the paused app, so what Seaproof shows over it stays readable whatever the
+/// app looks like. While pointing it clears, so the user sees what they point at.
+class _Veil extends StatelessWidget {
+  const _Veil({required this.clear, required this.color});
+
+  final bool clear;
+
+  /// The app's own barrier colour, which replaces the dimming.
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final tint =
+        color ??
+        switch ((clear, dark)) {
+          (true, false) => const Color(0x0F06202F),
+          (true, true) => const Color(0x1F000000),
+          (false, false) => const Color(0x5206202F),
+          (false, true) => const Color(0xA6000000),
+        };
+    final duration = MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 200);
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: clear ? 0 : 6),
+      duration: duration,
+      builder: (context, sigma, child) => ClipRect(
+        child: BackdropFilter(
+          enabled: sigma > 0.1,
+          filter: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+          child: child,
+        ),
+      ),
+      child: AnimatedContainer(duration: duration, color: tint),
     );
   }
 }

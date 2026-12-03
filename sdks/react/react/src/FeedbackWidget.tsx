@@ -855,12 +855,13 @@ export function FeedbackWidget({
           />
           <div className="seaproof-topbar">
             <div className="seaproof-topbar-start">
-              <div className="seaproof-pill seaproof-brand">
-                {logoUrl && <img className="seaproof-logo" src={logoUrl} alt="" />}
-                <h2 id={`${id}-title`} className={showTabs ? "seaproof-visually-hidden" : "seaproof-title"}>
-                  Send feedback
-                </h2>
-                {showTabs && (
+              {/* Only real buttons are pills: the tabs here and Close. The heading and the test mode tag are a flat label. */}
+              {showTabs && (
+                <div className="seaproof-pill seaproof-brand">
+                  {logoUrl && <img className="seaproof-logo" src={logoUrl} alt="" />}
+                  <h2 id={`${id}-title`} className="seaproof-visually-hidden">
+                    Send feedback
+                  </h2>
                   <div className="seaproof-tabs" role="tablist" aria-label="Feedback">
                     {available.map((v) => (
                       <button key={v} type="button" role="tab" aria-selected={view === v} onClick={() => setView(v)}>
@@ -869,31 +870,45 @@ export function FeedbackWidget({
                       </button>
                     ))}
                   </div>
-                )}
-              </div>
-              {isTesterMode && (
-                <div className="seaproof-pill seaproof-test-strip">
-                  <span className="seaproof-dot" aria-hidden="true" />
-                  <span className="seaproof-test-strip-mode">Test mode</span>
-                  {client.environmentName && <span className="seaproof-test-strip-env">{client.environmentName}</span>}
-                  {client.requestTesterCode &&
-                    (tester ? (
-                      <span className="seaproof-test-strip-tester">
-                        <span title={tester.email}>
-                          {tester.name ?? tester.email} · {tester.group}
-                        </span>
-                        <button type="button" className="seaproof-strip-button" onClick={() => void client.signOutTester?.()}>
-                          Sign out
-                        </button>
+                </div>
+              )}
+              {(!showTabs || isTesterMode) && (
+                <div className="seaproof-header">
+                  {!showTabs && (
+                    <div className="seaproof-header-title">
+                      {logoUrl && <img className="seaproof-logo" src={logoUrl} alt="" />}
+                      <h2 id={`${id}-title`} className="seaproof-title">
+                        Send feedback
+                      </h2>
+                    </div>
+                  )}
+                  {isTesterMode && (
+                    <div className="seaproof-test-strip">
+                      <span className="seaproof-test-tag">
+                        <span className="seaproof-dot" aria-hidden="true" />
+                        <span className="seaproof-test-strip-mode">Test mode</span>
+                        {client.environmentName && <span className="seaproof-test-strip-env">{client.environmentName}</span>}
                       </span>
-                    ) : (
-                      !signingIn &&
-                      !(finished && saved) && (
-                        <button type="button" className="seaproof-strip-button seaproof-test-strip-tester" onClick={() => setSigningIn(true)}>
-                          Sign in as tester
-                        </button>
-                      )
-                    ))}
+                      {client.requestTesterCode &&
+                        (tester ? (
+                          <span className="seaproof-test-strip-tester">
+                            <span title={tester.email}>
+                              {tester.name ?? tester.email} · {tester.group}
+                            </span>
+                            <button type="button" className="seaproof-strip-button" onClick={() => void client.signOutTester?.()}>
+                              Sign out
+                            </button>
+                          </span>
+                        ) : (
+                          !signingIn &&
+                          !(finished && saved) && (
+                            <button type="button" className="seaproof-strip-button" onClick={() => setSigningIn(true)}>
+                              Sign in as tester
+                            </button>
+                          )
+                        ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
